@@ -1,5 +1,8 @@
 {
   "defaults": {
-    "run-as": "root"
-  }
+    "run-as": "package"
+  },
+  "username": "fnos-cleaner",
+  "groupname": "fnos-cleaner",
+  "join-groups": ["docker", "systemd-journal", "www-data"]
 }

@@ -1,7 +1,7 @@
 appname               = fnos-cleaner
-version               = 1.0.2
-display_name          = 飞牛空间清理
-desc                  = 面向飞牛 NAS 的安全空间清理与透明账单工具（支持白名单安全清理与实测释放回报）
+version               = 1.0.3
+display_name          = 空间清理
+desc                  = 面向 NAS 的安全空间清理与透明账单工具（支持白名单安全清理与实测释放回报）
 maintainer            = pm-parker
 maintainer_url        = https://github.com/pm-parker/fnos-cleaner
 source                = thirdparty
@@ -10,4 +10,4 @@ os_min_version        = 1.1.0
 desktop_uidir         = ui
 desktop_applaunchname = fnos-cleaner.main
 ctl_stop              = true
-changelog             = V1.0.0: 完整可清理版，新增 4 项白名单安全清理、statfs 实测回报、清理记录与设置持久化、卸载自动回收。
+changelog             = V1.0.3: 应用改为以独立包用户运行（不再使用 root），按最小权限通过附加用户组访问 Docker 与系统日志；移除所有修改系统配置的操作；写操作增加管理员校验。

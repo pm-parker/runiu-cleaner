@@ -1,0 +1,94 @@
+import ast, json, os, re, stat, sys
+fails = []
+os.chdir(sys.argv[1] if len(sys.argv) > 1 else "fpk")
+def ck(cond, msg):
+    print(("  PASS  " if cond else "  FAIL  ") + msg)
+    if not cond: fails.append(msg)
+
+print("== [A] 审核项1：品牌词")
+brand = []
+for root, _, files in os.walk("."):
+    for fn in files:
+        p = os.path.join(root, fn)
+        try: txt = open(p, "rb").read().decode("utf-8", "ignore")
+        except Exception: continue
+        if fn.endswith(".png"): continue
+        for i, line in enumerate(txt.splitlines(), 1):
+            if re.search(r"飞牛|飞牛OS", line): brand.append(f"{p}:{i}")
+ck(not brand, f"包内无中文品牌词「飞牛」 {brand}")
+
+m = dict(l.split("=", 1) for l in open("manifest", encoding="utf-8").read().splitlines() if "=" in l)
+m = {k.strip(): v.strip() for k, v in m.items()}
+ck(m["display_name"] == "空间清理", f"display_name = {m['display_name']}")
+ck(m["version"] == "1.0.3", f"version = {m['version']}")
+ck("飞牛" not in m["desc"], "desc 无品牌词")
+ck("飞牛" not in m["changelog"], "changelog 无品牌词")
+
+ui = json.load(open("app/ui/config", encoding="utf-8"))
+ent = ui[".url"]["fnos-cleaner.main"]
+ck(ent["title"] == "空间清理", f"入口 title = {ent['title']}")
+ck(ent.get("allUsers") is False, "入口 allUsers=false（仅管理员可见）")
+ck(ent.get("control", {}).get("accessPerm") == "readonly", "control.accessPerm=readonly")
+html = open("app/ui/index.html", encoding="utf-8").read()
+ck(re.search(r"<title>\s*空间清理\s*</title>", html), "<title> = 空间清理")
+ck("飞牛" not in html, "index.html 无品牌词")
+ck("fnOS Cleaner" not in html, "index.html 无 'fnOS Cleaner' 署名")
+ck("V1.0.2" not in html and "'1.0.2'" not in html, "index.html 无旧版本号 1.0.2")
+
+print("== [B] 审核项2：非 root 运行")
+pv = json.load(open("config/privilege", encoding="utf-8"))
+ck(pv["defaults"]["run-as"] == "package", "privilege run-as = package")
+ck("root" not in json.dumps(pv), "privilege 不含 root")
+ck(pv.get("username") == "fnos-cleaner" and pv.get("groupname") == "fnos-cleaner", "username/groupname = fnos-cleaner")
+jg = pv.get("join-groups", [])
+ck(set(jg) == {"docker", "systemd-journal", "www-data"}, f"join-groups = {jg}（真机已确认三组均存在）")
+
+src = open("app/server.py", encoding="utf-8").read()
+for bad, why in [
+    ("JOURNAL_DROPIN", "不再写 /etc/systemd/journald.conf.d"),
+    ("apply_journal_dropin", "不再 restart systemd-journald"),
+    ("systemctl", "不调用 systemctl"),
+    ("apt-get", "不执行 apt-get clean"),
+    ("safe_clean_dir_files", "不再遍历删 /var/log 文件"),
+    ("appcenter-downloads", "不再触碰应用中心下载目录"),
+    ("pkg-cache", "安装包缓存项已移除"),
+    ("journalMaxMB", "journald 上限设置已移除"),
+    ("setuid", "不提权"), ("os.seteuid", "不切 uid"), ("subprocess.*sudo", "不 sudo"),
+]:
+    ck(bad not in src, f"server.py 不含 {bad}（{why}）")
+ck("os.chown(SOCKET_PATH, 0" not in src, "不 chown 给 root")
+ck('os.chown(SOCKET_PATH, -1, gid)' in src, "socket 仅 chgrp 给网关组（不改 uid）")
+ck("X-Trim-Isadmin" in src, "写操作有管理员校验")
+ck('X-Requested-With") != "fnos-cleaner"' in src, "写操作有自定义头校验（CSRF 防护）")
+ck('"disabled": not journal_readable' in src, "无 journal 权限时该清理项被禁用")
+ck('"reason": "noperm"' in src, "docker 无权限时给出明确原因")
+ck(src.count("os.unlink(") == 2 and all("SOCKET_PATH" in l for l in src.splitlines() if "os.unlink(" in l), "os.unlink 仅用于自身 socket")
+
+for f in os.listdir("cmd"):
+    t = open(f"cmd/{f}", encoding="utf-8").read()
+    ck("/etc/" not in t and "systemctl" not in t, f"cmd/{f} 不动 /etc、不调 systemctl")
+    ck(not re.search(r"\bsu\b|\bsudo\b|setpriv|runuser|chmod u\+s", t), f"cmd/{f} 不提权/不切用户")
+main = open("cmd/main", encoding="utf-8").read()
+ck("/usr/bin/python3" in main, "cmd/main 以 python3 启动服务（不自行提权）")
+
+print("== [C] 打包规范性（10238/10900 预防）")
+bad_perm = []
+for root, dirs, files in os.walk("."):
+    for d in dirs:
+        p = os.path.join(root, d)
+        if stat.S_IMODE(os.stat(p).st_mode) != 0o755: bad_perm.append(f"{p} dir={oct(stat.S_IMODE(os.stat(p).st_mode))}")
+    for fn in files:
+        p = os.path.join(root, fn)
+        if stat.S_IMODE(os.stat(p).st_mode) != 0o644: bad_perm.append(f"{p} {oct(stat.S_IMODE(os.stat(p).st_mode))}")
+ck(not bad_perm, f"文件全部 644 / 目录全部 755 {bad_perm}")
+ck(not os.path.exists("app/__pycache__"), "无 __pycache__")
+for req in ["manifest", "config/privilege", "config/resource", "cmd/main", "cmd/install_init", "cmd/install_callback", "cmd/uninstall_init", "cmd/uninstall_callback", "cmd/upgrade_init", "cmd/upgrade_callback", "app/server.py", "app/ui/config", "app/ui/index.html", "ICON.PNG", "ICON_256.PNG"]:
+    ck(os.path.isfile(req), f"存在 {req}")
+try:
+    ast.parse(open("app/server.py", encoding="utf-8").read()); ok = True
+except SyntaxError as e:
+    ok = False; print("   ", e)
+ck(ok, "server.py 语法正确（ast 解析，不产生 .pyc）")
+
+print("\n" + ("ALL PASS — 可打包" if not fails else f"{len(fails)} FAIL:\n  " + "\n  ".join(fails)))
+sys.exit(1 if fails else 0)

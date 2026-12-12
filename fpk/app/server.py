@@ -1,7 +1,16 @@
 #!/usr/bin/env python3
 """
-fnOS Cleaner V1.0.0 (Safe Whitelist Cleaner + Read-Only Audit Backend)
-Zero-dependency Python 3.11 stdlib service listening on Unix Domain Socket (app.sock).
+fnOS Cleaner V1.0.3 (Safe Whitelist Cleaner + Read-Only Audit Backend)
+
+Zero-dependency Python 3.11 stdlib service listening on a Unix Domain Socket.
+Runs as the package user (run-as=package), never root. Each capability that
+used to rely on root is either granted by a supplementary group or removed:
+
+  docker.sock          -> join-groups: ["docker"]
+  journalctl vacuum    -> join-groups: ["systemd-journal"]
+  gateway socket chgrp -> join-groups: ["www-data"]
+  journald.conf dropin -> REMOVED (modifies system configuration)
+  system package cache -> REMOVED (root-only paths, handled by the OS)
 """
 
 import glob
@@ -17,9 +26,10 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler
+from typing import Any, Optional
 from urllib.parse import quote, urlparse
 
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 APP_MODE = "full"
 
 SOCKET_PATH = os.environ.get("CLEANER_SOCKET", "/tmp/fnos-cleaner.sock")
@@ -27,12 +37,10 @@ GATEWAY_PREFIX = os.environ.get("CLEANER_PREFIX", "/app/fnos-cleaner").rstrip("/
 UI_DIR = os.environ.get("CLEANER_UI_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui"))
 DATA_DIR = os.environ.get("CLEANER_DATA_DIR", "/tmp/fnos-cleaner-var")
 DOCKER_SOCK = "/var/run/docker.sock"
-JOURNAL_DROPIN_DIR = "/etc/systemd/journald.conf.d"
-JOURNAL_DROPIN_FILE = os.path.join(JOURNAL_DROPIN_DIR, "zz-fnos-cleaner.conf")
+GATEWAY_GROUP = os.environ.get("CLEANER_GATEWAY_GROUP", "www-data")
 
 DEFAULT_SETTINGS = {
     "warnRemainGB": 5,
-    "journalMaxMB": 500,
     "protectSleep": True,
 }
 
@@ -68,7 +76,7 @@ class UnixHTTPConnection(http.client.HTTPConnection):
         self.sock = sock
 
 
-def docker_request(method, path, timeout=20):
+def docker_request(method: str, path: str, timeout: int = 20) -> tuple[int, Optional[Any]]:
     if not os.path.exists(DOCKER_SOCK):
         return 0, None
     try:
@@ -88,7 +96,7 @@ def docker_request(method, path, timeout=20):
         return -1, {"error": str(e)}
 
 
-def docker_get(path, timeout=8):
+def docker_get(path: str, timeout: int = 8) -> Optional[Any]:
     code, data = docker_request("GET", path, timeout=timeout)
     return data if code == 200 else None
 
@@ -172,18 +180,6 @@ def append_history(entry):
     h = load_history()
     h.insert(0, entry)
     save_json_file("history.json", h[:50])
-
-
-def apply_journal_dropin(max_mb):
-    os.makedirs(JOURNAL_DROPIN_DIR, exist_ok=True)
-    content = (
-        "# Managed by fnos-cleaner (removed automatically on uninstall)\n"
-        "[Journal]\n"
-        f"SystemMaxUse={int(max_mb)}M\n"
-    )
-    with open(JOURNAL_DROPIN_FILE, "w", encoding="utf-8") as f:
-        f.write(content)
-    run_cmd(["systemctl", "restart", "systemd-journald"], timeout=8)
 
 
 def snapshot_avail_bytes(local_vols):
@@ -285,67 +281,27 @@ def collect_system_disk(local_vols):
     other_bytes = max(0, used - (os_bytes + home_bytes + opt_bytes + var_tmp_bytes))
 
     journal_bytes = 0
+    journal_readable = False
     rc, j_out, _ = run_cmd(["journalctl", "--disk-usage"], timeout=4)
     if rc == 0:
         m = re.search(r"take up\s+([0-9.]+\s*[KMGTPE]?i?B?)", j_out, re.I)
         if m:
             journal_bytes = parse_human_bytes(m.group(1))
-    rotated_log_bytes = 0
-    for root_d, _, files in os.walk("/var/log"):
-        for fn in files:
-            if fn.endswith(".gz") or re.search(r"\.\d+$", fn):
-                fp = os.path.join(root_d, fn)
-                if not os.path.islink(fp):
-                    try:
-                        rotated_log_bytes += os.path.getsize(fp)
-                    except OSError:
-                        pass
-
-    apt_bytes = 0
-    if os.path.isdir("/var/cache/apt/archives"):
-        for fn in os.listdir("/var/cache/apt/archives"):
-            fp = os.path.join("/var/cache/apt/archives", fn)
-            if fn.endswith(".deb") and os.path.isfile(fp) and not os.path.islink(fp):
-                try:
-                    apt_bytes += os.path.getsize(fp)
-                except OSError:
-                    pass
-
-    app_dl_split = {}
-    for v in local_vols:
-        dl_dir = os.path.join(v["mount"], "appcenter-downloads")
-        b = du_bytes(dl_dir, timeout=4)
-        if b > 0:
-            app_dl_split[map_path_to_disk_label(v["mount"])] = b
-
-    pkg_split = {}
-    if apt_bytes > 0:
-        pkg_split["系统盘"] = apt_bytes
-    for k, b in app_dl_split.items():
-        pkg_split[k] = pkg_split.get(k, 0) + b
-    pkg_total = sum(pkg_split.values())
-    pkg_disk_label = " / ".join(pkg_split.keys()) if pkg_split else "系统盘"
-
+            journal_readable = True
+        # Without the systemd-journal group journalctl still exits 0 but prints
+        # "No journal files were found"; that is "no access", not "0 bytes".
     sys_items = [
         {
             "id": "sys-log",
             "name": "系统旧日志",
             "desc": "已归档的系统运行日志，清理后自动续写",
             "disk": "系统盘",
-            "sizeBytes": journal_bytes + rotated_log_bytes,
-            "splitBytes": {"系统盘": journal_bytes + rotated_log_bytes},
-            "path": "/var/log/journal 及 /var/log 下已轮转归档 (*.gz)",
-            "rule": "仅收缩历史归档日志并清理已轮转压缩包，绝不触碰正在写入的活动日志句柄。",
-        },
-        {
-            "id": "pkg-cache",
-            "name": "安装包缓存",
-            "desc": "系统更新与应用下载完成后留下的缓存包",
-            "disk": pkg_disk_label,
-            "sizeBytes": pkg_total,
-            "splitBytes": pkg_split,
-            "path": "/var/cache/apt/archives 与 /vol*/appcenter-downloads",
-            "rule": "检测到系统更新或应用安装锁时自动跳过，禁止执行 apt autoremove。",
+            "sizeBytes": journal_bytes,
+            "splitBytes": {"系统盘": journal_bytes},
+            "path": "/var/log/journal",
+            "rule": "仅收缩历史归档日志，绝不触碰正在写入的活动日志句柄；不删除 /var/log 下的任何文件。",
+            "disabled": not journal_readable,
+            "disabledReason": "" if journal_readable else "当前运行用户无权读取系统日志（缺少 systemd-journal 组），该功能已禁用。",
         },
     ]
 
@@ -354,7 +310,7 @@ def collect_system_disk(local_vols):
             "id": "os", "name": "系统本体与运行环境", "sizeBytes": os_bytes,
             "color": "#2B7AFB", "grad": "linear-gradient(135deg,#3B8BFF,#1D68E8)",
             "tag": "不可清理", "path": "/usr、/boot、/etc",
-            "advice": "飞牛系统核心程序与硬件驱动，占系统盘一定比例属正常现象。",
+            "advice": "系统核心程序与硬件驱动，占系统盘一定比例属正常现象。",
             "canOpenFM": False,
         },
         {
@@ -381,8 +337,8 @@ def collect_system_disk(local_vols):
         {
             "id": "tmp", "name": "系统临时与日志", "sizeBytes": var_tmp_bytes,
             "color": "#10B981", "grad": "linear-gradient(135deg,#34D399,#059669)",
-            "tag": "部分可清", "path": "/var 与 /tmp",
-            "advice": "旧日志与安装缓存可在「智能清理」安全释放；/tmp 含活跃服务目录，不暴力清空。",
+            "tag": "只读", "path": "/var 与 /tmp",
+            "advice": "旧日志可在「智能清理」中收缩；其余为系统运行态目录，由系统自行管理。",
             "canOpenFM": False,
         },
         {
@@ -446,7 +402,7 @@ def collect_ghost_files():
 def collect_docker():
     info = docker_get("/info", timeout=4)
     if not info:
-        return {"available": False}
+        return {"available": False, "reason": "noperm" if os.path.exists(DOCKER_SOCK) else "nosock"}
     root_dir = info.get("DockerRootDir", "/var/lib/docker")
     disk_label = map_path_to_disk_label(root_dir)
     df = docker_get("/system/df", timeout=10) or {}
@@ -655,6 +611,14 @@ def collect_volumes(local_vols_meta, docker_root_dir):
     return vols, trash_total, old_residues
 
 
+def _runtime_user():
+    try:
+        import pwd
+        return pwd.getpwuid(os.getuid()).pw_name
+    except Exception:
+        return f"uid={os.getuid()}"
+
+
 def run_full_audit():
     t0 = time.time()
     guards = collect_guards()
@@ -670,6 +634,7 @@ def run_full_audit():
         "version": APP_VERSION,
         "mode": APP_MODE,
         "hostname": socket.gethostname(),
+        "runtimeUser": _runtime_user(),
         "scannedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
         "elapsedMs": elapsed_ms,
         "settings": load_settings(),
@@ -699,39 +664,8 @@ def get_audit(force=False):
         return _audit_cache
 
 
-def safe_clean_dir_files(dir_path):
-    """Remove regular non-symlink old files (>10min) inside a whitelisted cache directory."""
-    if not os.path.isdir(dir_path) or os.path.islink(dir_path):
-        return 0
-    removed = 0
-    now = time.time()
-    for root_d, dirs, files in os.walk(dir_path, followlinks=False):
-        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(root_d, d))]
-        for fn in files:
-            if fn.endswith((".part", ".tmp", ".downloading", ".lock")):
-                continue
-            fp = os.path.join(root_d, fn)
-            if os.path.islink(fp) or not os.path.isfile(fp):
-                continue
-            try:
-                st = os.lstat(fp)
-                if now - st.st_mtime < 600:
-                    continue
-            except OSError:
-                continue
-            rc, out, _ = run_cmd(["fuser", fp], timeout=2)
-            if rc == 0 and out.strip():
-                continue
-            try:
-                os.unlink(fp)
-                removed += st.st_size
-            except OSError:
-                pass
-    return removed
-
-
 def execute_sys_clean(ids):
-    allowed = {"sys-log", "pkg-cache"}
+    allowed = {"sys-log"}
     target_ids = [i for i in (ids or []) if i in allowed]
     if not target_ids:
         return 400, {"error": "未选择有效的白名单清理项"}
@@ -740,8 +674,9 @@ def execute_sys_clean(ids):
         guards = collect_guards()
         if guards["raidResync"]:
             return 409, {"error": "存储阵列正在重建校验中，已全局锁定清理操作"}
-        if guards["dpkgLocked"] and "pkg-cache" in target_ids:
-            return 409, {"error": "检测到系统正在更新或安装应用，已暂停安装包缓存清理"}
+        for it in get_audit(force=False)["systemDisk"]["items"]:
+            if it["id"] in target_ids and it.get("disabled"):
+                return 409, {"error": it.get("disabledReason") or "该清理项当前不可用"}
 
         before_audit = get_audit(force=False)
         est_by_disk = {}
@@ -758,28 +693,10 @@ def execute_sys_clean(ids):
 
         if "sys-log" in target_ids:
             run_cmd(["journalctl", "--rotate"], timeout=8)
-            run_cmd(["journalctl", "--vacuum-size=32M"], timeout=12)
-            gz_removed = 0
-            for root_d, _, files in os.walk("/var/log"):
-                for fn in files:
-                    if fn.endswith(".gz") or re.search(r"\.\d+$", fn):
-                        fp = os.path.join(root_d, fn)
-                        if os.path.isfile(fp) and not os.path.islink(fp):
-                            try:
-                                sz = os.path.getsize(fp)
-                                os.unlink(fp)
-                                gz_removed += sz
-                            except OSError:
-                                pass
-            details.append(f"已收缩系统旧日志（归档清理 {gz_removed} B）")
-
-        if "pkg-cache" in target_ids:
-            run_cmd(["apt-get", "clean"], timeout=15)
-            for v in guards["localVolsMeta"]:
-                dl_dir = os.path.join(v["mount"], "appcenter-downloads")
-                if os.path.isdir(dl_dir):
-                    safe_clean_dir_files(dl_dir)
-            details.append("已清理系统与应用安装包缓存")
+            rc_v, v_out, err_v = run_cmd(["journalctl", "--vacuum-size=32M"], timeout=12)
+            if rc_v != 0:
+                return 409, {"error": f"系统日志收缩失败：{(err_v or v_out).strip()[:160]}"}
+            details.append("已收缩系统旧日志（journalctl --vacuum-size=32M）")
 
         os.sync()
         time.sleep(2)
@@ -823,7 +740,7 @@ def execute_docker_clean(clean_cache, image_ids):
         before_audit = get_audit(force=False)
         dk = before_audit.get("docker") or {}
         if not dk.get("available"):
-            return 400, {"error": "Docker 服务未运行"}
+            return 400, {"error": "当前运行用户无权访问 Docker（缺少 docker 组）" if dk.get("reason") == "noperm" else "Docker 服务未运行"}
 
         disk_label = dk["disk"]
         before_avail = snapshot_avail_bytes(guards["localVolsMeta"])
@@ -878,8 +795,8 @@ def execute_docker_clean(clean_cache, image_ids):
 
 
 class CleanerHandler(BaseHTTPRequestHandler):
-    def log_message(self, fmt, *args):
-        sys.stderr.write(f"[{time.strftime('%H:%M:%S')}] {fmt % args}\n")
+    def log_message(self, format: str, *args: Any) -> None:
+        sys.stderr.write(f"[{time.strftime('%H:%M:%S')}] {format % args}\n")
 
     def _norm_path(self):
         path = urlparse(self.path).path
@@ -933,9 +850,17 @@ class CleanerHandler(BaseHTTPRequestHandler):
         else:
             self._send_json(404, {"error": "not found", "path": path})
 
+    def _is_admin(self):
+        # Set by the system gateway after it validates the NAS session; the
+        # gateway does not forward client-supplied copies of this header.
+        return self.headers.get("X-Trim-Isadmin") == "true"
+
     def do_POST(self):
         path = self._norm_path()
-        if path in ("/api/clean", "/api/clean-docker", "/api/settings"):
+        if path in ("/api/scan", "/api/clean", "/api/clean-docker", "/api/settings"):
+            if not self._is_admin():
+                self._send_json(403, {"error": "仅管理员可执行此操作"})
+                return
             if self.headers.get("X-Requested-With") != "fnos-cleaner":
                 self._send_json(403, {"error": "缺少安全请求头，拒绝写操作"})
                 return
@@ -957,11 +882,6 @@ class CleanerHandler(BaseHTTPRequestHandler):
             cur = load_settings()
             if body.get("warnRemainGB") in (3, 5, 10):
                 cur["warnRemainGB"] = int(body["warnRemainGB"])
-            if body.get("journalMaxMB") in (200, 500, 1024):
-                new_max = int(body["journalMaxMB"])
-                if new_max != cur["journalMaxMB"] or not os.path.exists(JOURNAL_DROPIN_FILE):
-                    apply_journal_dropin(new_max)
-                cur["journalMaxMB"] = new_max
             if isinstance(body.get("protectSleep"), bool):
                 cur["protectSleep"] = body["protectSleep"]
             save_json_file("settings.json", cur)
@@ -982,10 +902,13 @@ def main():
         os.unlink(SOCKET_PATH)
 
     server = ThreadingUnixHTTPServer(SOCKET_PATH, CleanerHandler)
+    # The gateway (nginx, runs as www-data) must be able to connect. A non-root
+    # process cannot chown to another uid, but as a member of www-data it may
+    # chgrp the socket to that group.
     try:
         import grp
-        gid = grp.getgrnam("www-data").gr_gid
-        os.chown(SOCKET_PATH, 0, gid)
+        gid = grp.getgrnam(GATEWAY_GROUP).gr_gid
+        os.chown(SOCKET_PATH, -1, gid)
         os.chmod(SOCKET_PATH, 0o660)
     except Exception:
         os.chmod(SOCKET_PATH, 0o666)
@@ -996,7 +919,7 @@ def main():
     signal.signal(signal.SIGTERM, handle_sig)
     signal.signal(signal.SIGINT, handle_sig)
 
-    sys.stderr.write(f"fnos-cleaner {APP_VERSION} ({APP_MODE}) listening on {SOCKET_PATH}\n")
+    sys.stderr.write(f"fnos-cleaner {APP_VERSION} ({APP_MODE}) listening on {SOCKET_PATH} as uid={os.getuid()}\n")
     sys.stderr.flush()
     try:
         server.serve_forever()

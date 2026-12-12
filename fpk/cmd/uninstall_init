@@ -1,7 +1,5 @@
 #!/bin/bash
-DROPIN="/etc/systemd/journald.conf.d/zz-fnos-cleaner.conf"
-if [ -f "$DROPIN" ]; then
-  rm -f "$DROPIN"
-  systemctl restart systemd-journald 2>/dev/null || true
-fi
+# The service runs as the package user and only ever writes inside TRIM_PKGVAR;
+# nothing outside the app's own directories is created, so there is nothing to
+# undo here.
 exit 0

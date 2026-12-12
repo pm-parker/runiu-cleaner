@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>飞牛空间清理</title>
+<title>空间清理</title>
 <style>
   :root {
     --fn-blue: #2B7AFB;
@@ -320,8 +320,8 @@
           <svg class="ic ic-lg" viewBox="0 0 24 24"><path d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48 2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48 2.83-2.83"/><circle cx="12" cy="12" r="4"/></svg>
         </div>
         <div>
-          <div class="brand-name">飞牛空间清理</div>
-          <div class="brand-host" id="side-host">fnos · V1.0.2</div>
+          <div class="brand-name">空间清理</div>
+          <div class="brand-host" id="side-host">空间清理</div>
         </div>
       </div>
       <button class="side-tool-btn" style="width:28px; height:28px; padding:0; flex-shrink:0;" onclick="toggleTheme()" id="theme-btn" title="切换浅色/暗夜模式" aria-label="切换主题">
@@ -978,7 +978,7 @@ function openContainerDrawer(i) {
   openDrawer(c.name, `<div class="kv"><span class="kv-k">状态</span><span class="kv-v">${esc(c.status)}</span></div><div class="kv"><span class="kv-k">内部写入</span><span class="kv-v">${fmtBytes(c.writableBytes)}</span></div><div class="kv"><span class="kv-k">日志占用</span><span class="kv-v">${fmtBytes(c.logBytes)}</span></div><div class="tip-box ${c.warn ? 'amber' : ''}">${esc(c.advice)}</div>`);
 }
 function openTrashDrawer() {
-  openDrawer('各卷回收站占用', state.audit.volumes.map(v => `<div class="kv"><span class="kv-k">${esc(v.name)}</span><span class="kv-v">${fmtBytes(v.trashBytes)}</span></div>`).join('') + '<div class="tip-box">请前往飞牛原生「文件管理 → 回收站」清空，避免绕过系统破坏文件索引。</div>');
+  openDrawer('各卷回收站占用', state.audit.volumes.map(v => `<div class="kv"><span class="kv-k">${esc(v.name)}</span><span class="kv-v">${fmtBytes(v.trashBytes)}</span></div>`).join('') + '<div class="tip-box">请前往系统原生「文件管理 → 回收站」清空，避免绕过系统破坏文件索引。</div>');
 }
 function openGhostDrawer() {
   const list = state.audit.ghostFiles;
@@ -1026,7 +1026,7 @@ async function openHistoryDrawer() {
 }
 
 function openAboutDrawer() {
-  const ver = (state.audit && state.audit.version) || '1.0.2';
+  const ver = (state.audit && state.audit.version) || '1.0.3';
   const repoUrl = 'https://github.com/pm-parker/fnos-cleaner';
   openDrawer('关于', `
     <div style="display:flex; align-items:center; gap:12px; margin-bottom:16px;">
@@ -1034,14 +1034,14 @@ function openAboutDrawer() {
         <svg class="ic ic-lg" viewBox="0 0 24 24"><path d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48 2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48 2.83-2.83"/><circle cx="12" cy="12" r="4"/></svg>
       </div>
       <div>
-        <div style="font-size:16px; font-weight:800; color:var(--ink);">飞牛空间清理</div>
-        <div style="font-size:12px; color:var(--muted);">fnOS Cleaner · v${esc(ver)}</div>
+        <div style="font-size:16px; font-weight:800; color:var(--ink);">空间清理</div>
+        <div style="font-size:12px; color:var(--muted);">空间清理 · v${esc(ver)}</div>
       </div>
     </div>
     <div class="kv"><span class="kv-k">作者</span><span class="kv-v">pm-parker</span></div>
     <div class="kv"><span class="kv-k">开源仓库</span><span class="kv-v"><a href="${repoUrl}" target="_blank" rel="noopener noreferrer" style="color:var(--fn-blue); text-decoration:none;">pm-parker/fnos-cleaner ↗</a></span></div>
     <div class="kv"><span class="kv-k">运行架构</span><span class="kv-v">原生 FPK · Unix Socket 网关</span></div>
-    <div class="tip-box">面向飞牛 NAS 的安全空间清理与透明账单工具。零独立端口暴露、仅管理员可见、严格白名单安全清理。</div>
+    <div class="tip-box">面向 NAS 的安全空间清理与透明账单工具。零独立端口暴露、仅管理员可见、严格白名单安全清理。</div>
     <div style="margin-top:16px;">
       <a href="${repoUrl}" target="_blank" rel="noopener noreferrer" class="btn primary" style="width:100%; text-decoration:none;">访问 GitHub 项目主页</a>
     </div>
