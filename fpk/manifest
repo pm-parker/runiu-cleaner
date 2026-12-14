@@ -1,5 +1,5 @@
 appname               = runiu-cleaner
-version               = 1.1.0
+version               = 1.1.1
 display_name          = 儒牛清理大师
 desc                  = 儒牛清理大师：面向 fnOS 的安全空间清理与透明账单工具（支持白名单安全清理与实测释放回报）
 maintainer            = pm-parker
@@ -10,4 +10,4 @@ os_min_version        = 1.1.0
 desktop_uidir         = ui
 desktop_applaunchname = runiu-cleaner.main
 ctl_stop              = true
-changelog             = V1.1.0: 更名为「儒牛清理大师」（原「空间清理」）；包标识改为 runiu-cleaner，旧版 fnos-cleaner 需先卸载再安装本版。
+changelog             = V1.1.1: ext4 存储池（单盘/非 Btrfs）也给出「无法按目录细分」的明确说明，不再显示空白卡片。

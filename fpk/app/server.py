@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any, Optional
 from urllib.parse import quote, urlparse
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 APP_MODE = "full"
 
 SOCKET_PATH = os.environ.get("CLEANER_SOCKET", "/tmp/runiu-cleaner.sock")
@@ -552,6 +552,11 @@ def collect_volumes(local_vols_meta, docker_root_dir):
 
         folders_source = ""
         folders_reason = ""
+        # ext4 (single-disk / non-btrfs pools) has no qgroup or metadata
+        # accounting at all, so only the du fallback applies to it; btrfs
+        # additionally has the qgroup and metadata paths below.
+        if fstype != "btrfs":
+            meta_bytes = 0
         if fstype == "btrfs":
             rc, u_out, _ = run_cmd(["btrfs", "filesystem", "usage", "-b", mp], timeout=5)
             if rc == 0:
@@ -580,12 +585,12 @@ def collect_volumes(local_vols_meta, docker_root_dir):
                                 "path": mp if path_name == "<toplevel>" else os.path.join(mp, path_name),
                                 "desc": "直接读取 Btrfs 卷配额，零磁盘扫描负载",
                             })
-        if not folders and fstype == "btrfs":
-            # qgroup show was refused (root-only). The only zero-root fallback
-            # is du on <mount>/<id>/<share>, which needs the mount root to be
-            # listable; on fnOS /volN is d--------- root:root for a package
-            # user, so in practice this is unavailable and we must say so
-            # instead of returning an empty list that the UI renders as "0 B".
+        if not folders:
+            # No qgroup data (btrfs refused, or ext4 which has none). The only
+            # zero-root fallback is du on <mount>/<id>/<share>, which needs the
+            # mount root to be listable; on fnOS /volN is d--------- root:root
+            # for a package user, so in practice this is unavailable and we must
+            # say so instead of returning an empty list that the UI renders as "0 B".
             try:
                 if os.access(mp, os.R_OK | os.X_OK):
                     folders_source = "du"
@@ -617,8 +622,11 @@ def collect_volumes(local_vols_meta, docker_root_dir):
                                 })
             except OSError:
                 pass
-            if not folders:
-                folders_reason = "需要 root 权限读取 Btrfs 配额（或列出存储空间根目录），当前以独立包用户运行，无法按目录细分；总量数据仍然准确。"
+            if not folders and not folders_reason:
+                if fstype == "btrfs":
+                    folders_reason = "需要 root 权限读取 Btrfs 配额（或列出存储空间根目录），当前以独立包用户运行，无法按目录细分；总量数据仍然准确。"
+                else:
+                    folders_reason = f"{fstype} 存储池无配额统计，且列出存储空间根目录需要 root 权限；当前以独立包用户运行，无法按目录细分，总量数据仍然准确。"
                 folders_source = ""
 
         vol_trash = 0
