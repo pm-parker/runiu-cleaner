@@ -9,16 +9,28 @@
 #       plus whatever FNOS_APP / FNOS_USER the caller already exported.
 #
 # NAS sshd has AllowTcpForwarding no, so -L is refused; magpie's
-# fnos-stdio-tunnel bridges with socat over the ssh stdio instead. It prints
-# its local port on ITS fd 3, so that fd gets a dedicated pipe via a FIFO (a
-# process substitution would hand it a fresh fd nobody reads -> BrokenPipe).
+# fnos-stdio-tunnel bridges with socat over the ssh stdio instead (it shells
+# out to `fnos-ssh`, which honours FNOS_TARGET). It prints its local port on
+# ITS fd 3, so that fd gets a dedicated pipe via a FIFO (a process
+# substitution would hand it a fresh fd nobody reads -> BrokenPipe).
+#
+# NOTE both boxes serve 5667 over HTTPS (nginx TLS); fnos_rpc.Client always
+# speaks https/wss and skips cert verification, so no scheme switch is needed.
 #
 # The admin password is read from a 0600 file, never from argv, so it never
 # reaches `ps` or shell history.
 set -euo pipefail
 
-PASS_FILE="${FNOS_PASS_FILE:-$HOME/.config/fnos/admin.passwd}"
+# Target box: FNOS_TARGET=fnos-testbox (192.168.11.127 — all real-device testing
+# goes there) or unset for the prod NAS. The password file follows the
+# target so the two boxes never get each other's credentials.
+TARGET="${FNOS_TARGET:-fnos-heiyu}"
+case "$TARGET" in
+  fnos-testbox) PASS_FILE="${FNOS_PASS_FILE:-$HOME/.config/fnos/testbox.passwd}" ;;
+  *)           PASS_FILE="${FNOS_PASS_FILE:-$HOME/.config/fnos/admin.passwd}" ;;
+esac
 TUNNEL="${FNOS_TUNNEL:-$HOME/projects/magpie-fnos/scripts/fnos-stdio-tunnel}"
+export FNOS_TARGET="$TARGET"
 
 [ -r "$PASS_FILE" ] || { echo "admin password file not found: $PASS_FILE" >&2; exit 1; }
 [ -x "$TUNNEL" ] || { echo "tunnel helper not executable: $TUNNEL" >&2; exit 1; }
@@ -53,5 +65,6 @@ done
 [ -n "$LOCAL_PORT" ] || { echo "tunnel did not report a local port" >&2; exit 1; }
 echo "== tunnel: 127.0.0.1:$LOCAL_PORT -> NAS:5667 (pid $TUNNEL_PID)" >&2
 
-export FNOS_HOST=127.0.0.1 FNOS_PORT="$LOCAL_PORT" FNOS_PWD="$(cat "$PASS_FILE")"
+FNOS_PWD="$(cat "$PASS_FILE")"
+export FNOS_HOST=127.0.0.1 FNOS_PORT="$LOCAL_PORT" FNOS_PWD
 "$@"
