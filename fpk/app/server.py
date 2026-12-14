@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-fnOS Cleaner V1.0.4 (Read-Only Space Audit + Docker API Cleaner Backend)
+儒牛清理大师 (Runiu Cleaner) V1.1.0 (Read-Only Space Audit + Docker API Cleaner Backend)
 
 Zero-dependency Python 3.11 stdlib service listening on a Unix Domain Socket.
 Runs as the package user (run-as=package), never root. The audit is honest
@@ -33,13 +33,13 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any, Optional
 from urllib.parse import quote, urlparse
 
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.1.0"
 APP_MODE = "full"
 
-SOCKET_PATH = os.environ.get("CLEANER_SOCKET", "/tmp/fnos-cleaner.sock")
-GATEWAY_PREFIX = os.environ.get("CLEANER_PREFIX", "/app/fnos-cleaner").rstrip("/")
+SOCKET_PATH = os.environ.get("CLEANER_SOCKET", "/tmp/runiu-cleaner.sock")
+GATEWAY_PREFIX = os.environ.get("CLEANER_PREFIX", "/app/runiu-cleaner").rstrip("/")
 UI_DIR = os.environ.get("CLEANER_UI_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui"))
-DATA_DIR = os.environ.get("CLEANER_DATA_DIR", "/tmp/fnos-cleaner-var")
+DATA_DIR = os.environ.get("CLEANER_DATA_DIR", "/tmp/runiu-cleaner-var")
 DOCKER_SOCK = "/var/run/docker.sock"
 GATEWAY_GROUP = os.environ.get("CLEANER_GATEWAY_GROUP", "www-data")
 
@@ -897,7 +897,7 @@ class CleanerHandler(BaseHTTPRequestHandler):
             if not self._is_admin():
                 self._send_json(403, {"error": "仅管理员可执行此操作"})
                 return
-            if self.headers.get("X-Requested-With") != "fnos-cleaner":
+            if self.headers.get("X-Requested-With") != "runiu-cleaner":
                 self._send_json(403, {"error": "缺少安全请求头，拒绝写操作"})
                 return
         try:
@@ -980,7 +980,7 @@ def main():
     signal.signal(signal.SIGTERM, handle_sig)
     signal.signal(signal.SIGINT, handle_sig)
 
-    sys.stderr.write(f"fnos-cleaner {APP_VERSION} ({APP_MODE}) listening on {SOCKET_PATH} as uid={os.getuid()}\n")
+    sys.stderr.write(f"runiu-cleaner {APP_VERSION} ({APP_MODE}) listening on {SOCKET_PATH} as uid={os.getuid()}\n")
     sys.stderr.flush()
     try:
         server.serve_forever()

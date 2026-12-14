@@ -19,27 +19,33 @@ ck(not brand, f"包内无中文品牌词「飞牛」 {brand}")
 
 m = dict(l.split("=", 1) for l in open("manifest", encoding="utf-8").read().splitlines() if "=" in l)
 m = {k.strip(): v.strip() for k, v in m.items()}
-ck(m["display_name"] == "空间清理", f"display_name = {m['display_name']}")
-ck(m["version"] == "1.0.4", f"version = {m['version']}")
+ck(m["appname"] == "runiu-cleaner", f"appname = {m['appname']}")
+ck(m["desktop_applaunchname"] == "runiu-cleaner.main", f"desktop_applaunchname = {m['desktop_applaunchname']}")
+ck(m["display_name"] == "儒牛清理大师", f"display_name = {m['display_name']}")
+ck(m["version"] == "1.1.0", f"version = {m['version']}")
 ck("飞牛" not in m["desc"], "desc 无品牌词")
 ck("飞牛" not in m["changelog"], "changelog 无品牌词")
+ck(m["maintainer_url"].endswith("/runiu-cleaner"), f"maintainer_url 指向新仓库名 {m['maintainer_url']}")
 
 ui = json.load(open("app/ui/config", encoding="utf-8"))
-ent = ui[".url"]["fnos-cleaner.main"]
-ck(ent["title"] == "空间清理", f"入口 title = {ent['title']}")
+ent = ui[".url"]["runiu-cleaner.main"]
+ck(ent["title"] == "儒牛清理大师", f"入口 title = {ent['title']}")
+ck(ent["gatewayPrefix"] == "/app/runiu-cleaner" and ent["url"] == "/app/runiu-cleaner/", f"入口 gatewayPrefix/url 与 appname 一致 {ent['gatewayPrefix']} {ent['url']}")
 ck(ent.get("allUsers") is False, "入口 allUsers=false（仅管理员可见）")
 ck(ent.get("control", {}).get("accessPerm") == "readonly", "control.accessPerm=readonly")
 html = open("app/ui/index.html", encoding="utf-8").read()
-ck(re.search(r"<title>\s*空间清理\s*</title>", html), "<title> = 空间清理")
+ck(re.search(r"<title>\s*儒牛清理大师\s*</title>", html), "<title> = 儒牛清理大师")
 ck("飞牛" not in html, "index.html 无品牌词")
 ck("fnOS Cleaner" not in html, "index.html 无 'fnOS Cleaner' 署名")
+ck("fnos-cleaner" not in html, "index.html 无旧包标识 fnos-cleaner")
+ck("'X-Requested-With': 'runiu-cleaner'" in html, "UI CSRF 头与新包标识一致")
 ck("V1.0.2" not in html and "'1.0.2'" not in html, "index.html 无旧版本号 1.0.2")
 
 print("== [B] 审核项2：非 root 运行")
 pv = json.load(open("config/privilege", encoding="utf-8"))
 ck(pv["defaults"]["run-as"] == "package", "privilege run-as = package")
 ck("root" not in json.dumps(pv), "privilege 不含 root")
-ck(pv.get("username") == "fnos-cleaner" and pv.get("groupname") == "fnos-cleaner", "username/groupname = fnos-cleaner")
+ck(pv.get("username") == "runiu-cleaner" and pv.get("groupname") == "runiu-cleaner", "username/groupname = runiu-cleaner")
 jg = pv.get("join-groups", [])
 ck(set(jg) == {"docker", "www-data"}, f"join-groups = {jg}（真机已确认两组均存在；journal 在 tmpfs 且无清理路径，已移除 systemd-journal）")
 
@@ -60,7 +66,8 @@ for bad, why in [
 ck("os.chown(SOCKET_PATH, 0" not in src, "不 chown 给 root")
 ck('os.chown(SOCKET_PATH, -1, gid)' in src, "socket 仅 chgrp 给网关组（不改 uid）")
 ck("X-Trim-Isadmin" in src, "写操作有管理员校验")
-ck('X-Requested-With") != "fnos-cleaner"' in src, "写操作有自定义头校验（CSRF 防护）")
+ck('X-Requested-With") != "runiu-cleaner"' in src, "写操作有自定义头校验（CSRF 防护）")
+ck("fnos-cleaner" not in src, "server.py 无旧包标识 fnos-cleaner")
 ck('"id": "sys-log"' not in src, "journal 不再作为磁盘清理项")
 ck('"reason": "noperm"' in src, "docker 无权限时给出明确原因")
 ck("breakdownPartial" in src, "du 非 root 部分结果时标记 breakdownPartial")
@@ -74,6 +81,7 @@ for f in os.listdir("cmd"):
     ck(not re.search(r"\bsu\b|\bsudo\b|setpriv|runuser|chmod u\+s", t), f"cmd/{f} 不提权/不切用户")
 main = open("cmd/main", encoding="utf-8").read()
 ck("/usr/bin/python3" in main, "cmd/main 以 python3 启动服务（不自行提权）")
+ck('GATEWAY_PREFIX="/app/runiu-cleaner"' in main, "cmd/main GATEWAY_PREFIX 与 appname 一致")
 
 print("== [C] 打包规范性（10238/10900 预防）")
 bad_perm = []

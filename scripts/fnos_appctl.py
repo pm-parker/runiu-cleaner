@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Install / uninstall an fpk on fnOS through the app-center RPC the web UI uses.
+
+Unlike magpie's fnos_deploy.py (upgrade-only: update/task), this handles the
+fresh-install path (install/info → install/task → install/status) and the
+uninstall path (uninstall/task → uninstall/status). Needed because a changed
+`appname` is a brand-new app to fnOS: the old one must be uninstalled first.
+
+  scripts/fnos_appctl.py install   <pkg.fpk>     # FNOS_APP must match manifest appname
+  scripts/fnos_appctl.py uninstall <appname>
+  scripts/fnos_appctl.py installed
+
+Needs the same tunnel + env as deploy-fnos.sh:
+  FNOS_HOST / FNOS_PORT / FNOS_PWD (and FNOS_APP for install).
+"""
+import importlib.util, json, os, sys, time
+
+# magpie-fnos/scripts/fnos_rpc.py is a sibling project, not an installed package.
+# Load it by path so type checkers can follow it (same module deploy-fnos.sh uses).
+_RPC_PY = os.path.expanduser("~/projects/magpie-fnos/scripts/fnos_rpc.py")
+_spec = importlib.util.spec_from_file_location("fnos_rpc", _RPC_PY)
+assert _spec and _spec.loader, f"fnos_rpc.py not found at {_RPC_PY}"
+_fnos_rpc = importlib.util.module_from_spec(_spec)
+sys.modules["fnos_rpc"] = _fnos_rpc
+_spec.loader.exec_module(_fnos_rpc)
+Client = _fnos_rpc.Client
+
+APP = os.environ.get("FNOS_APP", "runiu-cleaner")
+# Volume ids as the app-center numbers them (1 == /vol1 on this NAS; every app
+# lives there). Override via env if the box ever gets a second app volume.
+INSTALL_VOLUME_ID = int(os.environ.get("FNOS_INSTALL_VOLUME_ID", "1"))
+DATA_VOLUME_ID = int(os.environ.get("FNOS_DATA_VOLUME_ID", "1"))
+
+
+def _show(tag: str, r: dict, n: int = 400) -> None:
+    print(f"    {tag}: {json.dumps(r, ensure_ascii=False)[:n]}")
+
+
+def _installed_list(c: Client) -> list:
+    code, r = c.installed()
+    return (r.get("data") or {}).get("list") or []
+
+
+def _find(c: Client, app: str) -> dict | None:
+    for a in _installed_list(c):
+        if (a.get("appName") or a.get("name")) == app:
+            return a
+    return None
+
+
+def _wait_download(c: Client, path: str) -> tuple[str, str]:
+    """Register an FPK already on the NAS; wait for status==2. Returns (version, packageType)."""
+    task_id = c.download_task_file(path)
+    print(f"    download task {task_id}")
+    version, package_type = None, "path"
+    st: dict = {}
+    for _ in range(120):
+        st = c.download_status(task_id)
+        data = st.get("data") or {}
+        if data.get("packageType"):
+            package_type = data["packageType"]
+        if data.get("version"):
+            version = data["version"]
+        status = data.get("status")
+        if status == 2:
+            if not version:
+                raise RuntimeError(f"download task gave no version: {json.dumps(st, ensure_ascii=False)[:400]}")
+            return version, package_type
+        if status not in (None, 0, 1):
+            raise RuntimeError(f"download task failed: {json.dumps(st, ensure_ascii=False)[:400]}")
+        time.sleep(1)
+    raise RuntimeError(f"download task never finished: {json.dumps(st, ensure_ascii=False)[:400]}")
+
+
+def install(path: str) -> int:
+    c = Client()
+    c.login()
+    print(f"    login ok (admin={c.admin})")
+    if _find(c, APP):
+        print(f"    {APP} is already installed — use the upgrade flow (deploy-fnos.sh) or uninstall first")
+        return 3
+    version, package_type = _wait_download(c, path)
+    print(f"    package received: version={version} packageType={package_type}")
+
+    info = c.install_info(APP, version, package_type)
+    _show("install/info", info)
+    data = info.get("data") or {}
+    if info.get("code") not in (0, None):
+        return 1
+    # Same signature-confirmation dance as the update flow: an untrusted
+    # developer certificate must be carried as a fingerprint or the task dies
+    # with 10900 and an empty outputText.
+    pv = data.get("packageVerification") or {}
+    fp = pv.get("fingerprint") or ""
+    print(f"    verification={pv.get('status')}/{pv.get('reason')} "
+          f"fingerprint={'yes' if fp else 'none'} confirmation={'required' if pv.get('requiresConfirmation') else 'no'}")
+    if pv.get("requiresConfirmation") and not fp:
+        raise RuntimeError("install/info asks for a signature confirmation but gives no fingerprint")
+
+    params = {"agreedToProtocol": True, "immediateStart": True,
+              # Fresh install MUST name the volumes: a missing installVolumeID /
+              # dataVolumeId is rejected at once with 10030 (ErrCodeParameterException)
+              # and the task never gets a status. The update flow inherits them,
+              # which is why deploy-fnos.sh never needed them.
+              "installVolumeID": INSTALL_VOLUME_ID, "dataVolumeId": DATA_VOLUME_ID}
+    if fp:
+        params["signatureConfirmation"] = fp
+    r = c.install_task(APP, version, package_type, **params)
+    _show("install/task", r)
+    if r.get("http") != 200 or r.get("code") not in (0, None):
+        return 1
+    task_id = (r.get("data") or {}).get("taskId") or ""
+
+    last = None
+    final: dict = {}
+    for _ in range(300):
+        # install/status is keyed by taskId; by appName/version it answers 10030
+        # (= no such task) forever, so never poll it that way.
+        code, s = c.http("POST", "/v1/install/status", body={"taskId": task_id})
+        d = s.get("data") or {}
+        snap = (s.get("http"), s.get("code"), d.get("status"), d.get("outputText"))
+        if snap != last:
+            _show("install/status", s, 600)
+            last = snap
+        final = s
+        # status: 1 running, 2 done, 3/4/5 failed. Non-zero codes are NOT a
+        # terminal signal on their own: 10030 showed up right after the task
+        # was accepted and the install then continued (or failed later with
+        # 10900 + outputText). Only the task status ends the loop.
+        if d.get("status") in (2, 3, 4, 5):
+            break
+        time.sleep(0.5)
+    _show("install/status final", final, 1200)
+
+    a = _find(c, APP)
+    if a:
+        print(f"    installed now: {APP} {a.get('version')} status={a.get('status')}")
+        return 0 if a.get("version") == version else 2
+    print(f"    {APP} not in installed list")
+    return 2
+
+
+def uninstall(app: str) -> int:
+    c = Client()
+    c.login()
+    print(f"    login ok (admin={c.admin})")
+    a = _find(c, app)
+    if not a:
+        print(f"    {app} not installed — nothing to do")
+        return 0
+    print(f"    uninstalling {app} {a.get('version')} status={a.get('status')}")
+    # Endpoint is uninstall/start (uninstall/task is also accepted but is not
+    # what the web UI calls); no uninstall/status exists, so poll the list.
+    code, r = c.http("POST", "/v1/uninstall/start", body={"appName": app, "customParameters": []})
+    _show("uninstall/start", r)
+    if code != 200 or r.get("code") not in (0, None):
+        return 1
+    # No uninstall/status endpoint exists on this fnOS build (404); the task
+    # runs async, so poll the installed list instead.
+    for _ in range(60):
+        if not _find(c, app):
+            print(f"    {app} removed")
+            return 0
+        time.sleep(1)
+    print(f"    {app} still installed after 60s")
+    return 2
+
+
+def installed() -> int:
+    c = Client()
+    c.login()
+    for a in _installed_list(c):
+        print(f"    {a.get('appName') or a.get('name')}  {a.get('version')}  status={a.get('status')}")
+    return 0
+
+
+if __name__ == "__main__":
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    arg = sys.argv[2] if len(sys.argv) > 2 else ""
+    sys.exit({"install": lambda: install(arg), "uninstall": lambda: uninstall(arg), "installed": installed}.get(cmd, lambda: 2)())

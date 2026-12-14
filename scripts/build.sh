@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build fnos-cleaner.fpk with the packaging rules that are known to install
+# Build runiu-cleaner.fpk with the packaging rules that are known to install
 # cleanly on fnOS. Every rule below was learned from a real install failure,
 # so do not "simplify" them away:
 #
@@ -19,7 +19,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PKG="$ROOT/fpk"
 DIST="$ROOT/dist"
-OUT="$DIST/fnos-cleaner.fpk"
+OUT="$DIST/runiu-cleaner.fpk"
 
 command -v fnpack >/dev/null || { echo "fnpack is not on PATH (https://developer.fnnas.com/docs/cli/fnpack)" >&2; exit 1; }
 

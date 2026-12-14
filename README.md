@@ -1,8 +1,8 @@
-# fnOS Cleaner（飞牛空间清理）
+# 儒牛清理大师（Runiu Cleaner）
 
 面向飞牛 NAS（fnOS）用户的原生 `.fpk` 空间审计与安全清理工具，Mole 仪器级视觉设计，零外部依赖（飞牛 Debian 12 内置 Python 3.11 标准库，`platform = all` 通吃 x86 / ARM）。
 
-**当前版本 V1.0.4** · 以独立包用户运行，不提权、不 sudo。
+**当前版本 V1.1.0** · 以独立包用户运行，不提权、不 sudo。
 
 ## 核心特性
 
@@ -25,8 +25,8 @@
 // fpk/config/privilege
 {
   "defaults": { "run-as": "package" },
-  "username": "fnos-cleaner",
-  "groupname": "fnos-cleaner",
+  "username": "runiu-cleaner",
+  "groupname": "runiu-cleaner",
   "join-groups": ["docker", "www-data"]
 }
 ```
@@ -43,9 +43,9 @@
 ## 目录结构
 
 ```text
-fnos-cleaner/
+runiu-cleaner/
 ├── docs/PRD-V1.0-MVP.md        # 产品方案文档（历史设计记录，当前口径以本文为准）
-├── demo/fnos-cleaner-demo.html # 可独立打开的交互原型
+├── demo/runiu-cleaner-demo.html # 可独立打开的交互原型
 ├── scripts/
 │   ├── precheck.py             # 打包前合规自检（权限 / 品牌 / 禁用 API）
 │   ├── build.sh                # 按真机踩坑规则打包（uid 0、644/755、无 __pycache__）
@@ -71,12 +71,14 @@ python3 scripts/precheck.py
 scripts/build.sh
 
 # 校验产物
-python3 scripts/verify-fpk.py dist/fnos-cleaner.fpk
+python3 scripts/verify-fpk.py dist/runiu-cleaner.fpk
 ```
 
-在飞牛 NAS 应用中心点击「手动安装」上传 `dist/fnos-cleaner.fpk`，或通过 SSH 安装：
+在飞牛 NAS 应用中心点击「手动安装」上传 `dist/runiu-cleaner.fpk`，或通过 SSH 安装：
 
 ```bash
-sudo appcenter-cli install-fpk fnos-cleaner.fpk -v 1
-sudo appcenter-cli start fnos-cleaner
+sudo appcenter-cli install-fpk runiu-cleaner.fpk -v 1
+sudo appcenter-cli start runiu-cleaner
 ```
+
+> **从旧版「空间清理」（包标识 `fnos-cleaner`，≤ V1.0.4）升级**：V1.1.0 起包标识改为 `runiu-cleaner`，飞牛会视为一个全新的应用。请先在应用中心**卸载旧版**，再安装本版；旧版只有日志与两项设置，无需要迁移的数据。

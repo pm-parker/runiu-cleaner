@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>空间清理</title>
+<title>儒牛清理大师</title>
 <style>
   :root {
     --fn-blue: #2B7AFB;
@@ -320,8 +320,8 @@
           <svg class="ic ic-lg" viewBox="0 0 24 24"><path d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48 2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48 2.83-2.83"/><circle cx="12" cy="12" r="4"/></svg>
         </div>
         <div>
-          <div class="brand-name">空间清理</div>
-          <div class="brand-host" id="side-host">空间清理</div>
+          <div class="brand-name">儒牛清理大师</div>
+          <div class="brand-host" id="side-host">儒牛清理大师</div>
         </div>
       </div>
       <button class="side-tool-btn" style="width:28px; height:28px; padding:0; flex-shrink:0;" onclick="toggleTheme()" id="theme-btn" title="切换浅色/暗夜模式" aria-label="切换主题">
@@ -918,7 +918,7 @@ async function confirmCleanAction() {
     }
     const resp = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fnos-cleaner' },
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'runiu-cleaner' },
       body: JSON.stringify(payload)
     });
     const data = await resp.json();
@@ -1031,20 +1031,20 @@ async function openHistoryDrawer() {
 }
 
 function openAboutDrawer() {
-  const ver = (state.audit && state.audit.version) || '1.0.4';
-  const repoUrl = 'https://github.com/pm-parker/fnos-cleaner';
+  const ver = (state.audit && state.audit.version) || '1.1.0';
+  const repoUrl = 'https://github.com/pm-parker/runiu-cleaner';
   openDrawer('关于', `
     <div style="display:flex; align-items:center; gap:12px; margin-bottom:16px;">
       <div class="brand-mark" style="width:44px; height:44px; border-radius:12px;">
         <svg class="ic ic-lg" viewBox="0 0 24 24"><path d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48 2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48 2.83-2.83"/><circle cx="12" cy="12" r="4"/></svg>
       </div>
       <div>
-        <div style="font-size:16px; font-weight:800; color:var(--ink);">空间清理</div>
-        <div style="font-size:12px; color:var(--muted);">空间清理 · v${esc(ver)}</div>
+        <div style="font-size:16px; font-weight:800; color:var(--ink);">儒牛清理大师</div>
+        <div style="font-size:12px; color:var(--muted);">儒牛清理大师 · v${esc(ver)}</div>
       </div>
     </div>
     <div class="kv"><span class="kv-k">作者</span><span class="kv-v">pm-parker</span></div>
-    <div class="kv"><span class="kv-k">开源仓库</span><span class="kv-v"><a href="${repoUrl}" target="_blank" rel="noopener noreferrer" style="color:var(--fn-blue); text-decoration:none;">pm-parker/fnos-cleaner ↗</a></span></div>
+    <div class="kv"><span class="kv-k">开源仓库</span><span class="kv-v"><a href="${repoUrl}" target="_blank" rel="noopener noreferrer" style="color:var(--fn-blue); text-decoration:none;">pm-parker/runiu-cleaner ↗</a></span></div>
     <div class="kv"><span class="kv-k">运行架构</span><span class="kv-v">原生 FPK · Unix Socket 网关</span></div>
     <div class="tip-box">面向 NAS 的安全空间清理与透明账单工具。零独立端口暴露、仅管理员可见、严格白名单安全清理。</div>
     <div style="margin-top:16px;">
@@ -1075,7 +1075,7 @@ async function saveSetting(patch) {
   try {
     const resp = await fetch(`${API_BASE}/api/settings`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fnos-cleaner' },
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'runiu-cleaner' },
       body: JSON.stringify(patch)
     });
     const data = await resp.json();

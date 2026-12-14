@@ -2,7 +2,7 @@
 LOG_FILE="${TRIM_PKGVAR}/cleaner.log"
 PID_FILE="${TRIM_PKGVAR}/cleaner.pid"
 SOCKET_PATH="${TRIM_APPDEST}/app.sock"
-GATEWAY_PREFIX="/app/fnos-cleaner"
+GATEWAY_PREFIX="/app/runiu-cleaner"
 SERVER_PY="${TRIM_APPDEST}/server.py"
 
 mkdir -p "${TRIM_PKGVAR}" 2>/dev/null

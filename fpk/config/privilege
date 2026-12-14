@@ -2,7 +2,7 @@
   "defaults": {
     "run-as": "package"
   },
-  "username": "fnos-cleaner",
-  "groupname": "fnos-cleaner",
+  "username": "runiu-cleaner",
+  "groupname": "runiu-cleaner",
   "join-groups": ["docker", "www-data"]
 }
