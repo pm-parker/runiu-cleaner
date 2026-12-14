@@ -122,5 +122,89 @@ try {
   check(false, "renderDockerView() runs", `${e.name}: ${e.message}`);
 }
 
+// ---- 6. tri-state honesty: "cannot measure" must never render as a number
+// The prod fixture is the lucky case (docker available, btrfs). Build the
+// unlucky cases from it: docker present but no permission, an ext4 volume,
+// unreadable trash. Each must render a REASON, never "0 B"/"不足 1 MB"/"无".
+const prodText = text;   // main-scroll before the blind render overwrites it
+// 快照独占空间 is a KPI on the 空间透视 page (renderAnalyzeView) under a
+// VOLUME tab, not the default 'sys' tab, so select vol1 first and read it from
+// that renderer's output rather than main-scroll.
+const withVolTab = (sb, fn) => { try { sb.setAnalyzeDisk(audit.volumes[0].id); } catch { /* ignore */ } return String(fn()); };
+// Grab from the label up to the next closing kpi div, so markup between label
+// and value cannot cut the match short.
+const kpiAfter = (s, label) => (s.match(new RegExp(label + "</div><div class=\"kpi-v\"[^>]*>([^<]*)<")) || ["", ""])[1];
+const BLIND = {
+  docker: { available: false, reason: "noperm" },
+  trashMeasurable: false,
+  volumes: audit.volumes.map((v) => ({ ...v, fstype: "ext4", snapshotMeasurable: false, trashMeasurable: false, folders: [],
+    detailReason: "ext4 存储池无配额统计，且列出存储空间根目录需要 root 权限" })),
+};
+const blindAudit = { ...audit, ...BLIND };
+const renderWith = async (payload) => {
+  const s = { ...sandbox, __fetches: [], __errors: [] };
+  s.fetch = (url) => ({ ok: true, status: 200, json: async () => (url.includes("/api/audit") ? payload : {}), headers: { get: () => "application/json" } });
+  vm.createContext(s);
+  vm.runInContext(src, s, { filename: "index.html<script>" });
+  await s.loadAudit(false);
+  await new Promise((r) => setTimeout(r, 30));
+  return { text: document.getElementById("main-scroll").innerText, errs: s.__errors, sandbox: s };
+};
+try {
+  const { text, errs, sandbox: blind } = await renderWith(blindAudit);
+  check(errs.length === 0, "blind audit: no runtime error", errs.join("\n      "));
+  check(!/回收站共占 0 B/.test(text), "blind audit: trash is NOT reported as \"共占 0 B\"");
+  check(/回收站占用无法测量/.test(text), "blind audit: trash says 无法测量");
+  check(/无权限|未加入 docker 组/.test(text) && !/无待清理的系统安全项/.test(text),
+    "blind audit: docker noperm is explained and the green \"无待清理\" pill is gone",
+    `rendered: "${text.slice(0, 240)}"`);
+  check(!/未检测到运行中的 Docker 服务/.test(text), "blind audit: no \"未检测到运行中的 Docker 服务\" (sends users to restart Docker for nothing)");
+  // volume KPI + docker view under the blind payload
+  const volKpi = blind.renderAnalyzeView ? withVolTab(blind, blind.renderAnalyzeView) : "";
+  const dkView = blind.renderDockerView ? String(blind.renderDockerView()) : "";
+  check(/不适用|无法测量/.test(volKpi) && !/不足 1 MB/.test(volKpi), "ext4 volume: snapshot KPI says 不适用/无法测量, never 不足 1 MB");
+  check(/无权访问|未加入 docker 组/.test(dkView), "docker view (noperm): explains it is the app's group, not Docker");
+} catch (e) {
+  check(false, "blind audit render runs", `${e.name}: ${e.message}`);
+}
+// The prod fixture IS the blind case for a package user: qgroups unreadable
+// (foldersSource '') and trash unlistable, so snapshotBytes/trashBytes are
+// structurally 0. The old UI rendered that as "不足 1 MB" and "共占 0 B"; the
+// honest render must show 无法测量 for both, and the fixture must carry the
+// measurable flags the server now emits (guard against an old fixture too).
+check(audit.volumes.every((v) => v.snapshotMeasurable === false && v.trashMeasurable === false),
+  "prod fixture carries snapshotMeasurable/trashMeasurable (update fixture from /api/audit if missing)");
+// 快照独占空间 is a KPI on the 空间透视 page (renderAnalyzeView) under a
+// VOLUME tab, not the default 'sys' tab, so select vol1 first and read it from
+// that renderer's output rather than main-scroll.
+const prodVols = sandbox.renderAnalyzeView ? withVolTab(sandbox, sandbox.renderAnalyzeView) : "";
+const prodSnap = "快照独占空间=" + kpiAfter(prodVols, "快照独占空间");
+check(!/不足 1 MB/.test(prodVols), "prod audit: unmeasured snapshot is NOT reported as 不足 1 MB");
+check(/无法测量/.test(prodSnap), "prod audit: unmeasured snapshot says 无法测量", prodSnap);
+check(!/回收站共占 0 B/.test(prodText) && /回收站占用无法测量/.test(prodText), "prod audit: unmeasured trash says 无法测量",
+  (prodText.match(/回收站[^\n]{0,40}/) || [""])[0]);
+
+// ---- 7. the opposite over-correction: when it IS measurable, show the number
+// Re-run against the measurable twin (qgroup readable, trash listable). If this
+// fails the fix went too far and the app says "cannot measure" about everything.
+const measPath = auditPath.replace(/audit-prod\.json$/, "audit-measurable.json");
+let meas = null;
+try { meas = JSON.parse(readFileSync(measPath, "utf8")); } catch { /* optional */ }
+if (!meas) {
+  console.log("  ~ measurable twin fixture not found, skipping");
+} else {
+  try {
+    const { text: mt, errs: merr, sandbox: ms } = await renderWith(meas);
+    check(merr.length === 0, "measurable audit: no runtime error", merr.join("\n      "));
+    const mVols = ms.renderAnalyzeView ? withVolTab(ms, ms.renderAnalyzeView) : "";
+    const mSnap = "快照独占空间=" + kpiAfter(mVols, "快照独占空间");
+    check(/GB/.test(mSnap) && !/无法测量|不适用|不足 1 MB/.test(mSnap), "measurable audit: snapshot renders its size", mSnap);
+    check(/回收站共占 \d[\d.]* (M|G)B/.test(mt), "measurable audit: trash renders its size", (mt.match(/回收站共占[^\n]{0,30}/) || [""])[0]);
+    check(!/无法测量/.test(mt.split("最近扫描")[0]), "measurable audit: no 无法测量 in the overview where things are measurable");
+  } catch (e) {
+    check(false, "measurable audit render runs", `${e.name}: ${e.message}`);
+  }
+}
+
 console.log(failed ? "\nFAIL" : "\nPASS");
 process.exit(failed ? 1 : 0);

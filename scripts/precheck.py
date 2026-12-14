@@ -19,10 +19,25 @@ ck(not brand, f"包内无中文品牌词「飞牛」 {brand}")
 
 m = dict(l.split("=", 1) for l in open("manifest", encoding="utf-8").read().splitlines() if "=" in l)
 m = {k.strip(): v.strip() for k, v in m.items()}
+# app/server.py and app/ui/index.html are checked for existence in [C] below;
+# here a missing file must FAIL the check, not crash the checker with a traceback.
+def _read(p: str) -> str:
+    try:
+        return open(p, encoding="utf-8").read()
+    except OSError:
+        return ""
+server_version = (re.search(r'^APP_VERSION\s*=\s*"([^"]+)"', _read("app/server.py"), re.M) or [None, "?"])[1]
 ck(m["appname"] == "runiu-cleaner", f"appname = {m['appname']}")
 ck(m["desktop_applaunchname"] == "runiu-cleaner.main", f"desktop_applaunchname = {m['desktop_applaunchname']}")
 ck(m["display_name"] == "儒牛清理大师", f"display_name = {m['display_name']}")
-ck(m["version"] == "1.1.2", f"version = {m['version']}")
+# Version must agree across the three places it is written: manifest (what
+# app-center installs), server.py APP_VERSION (what /api/health reports) and
+# the UI fallback (what 关于 shows before the first audit). A hard-coded
+# expected version here would itself drift on every bump, so the manifest is
+# the source of truth and the other two are checked against it.
+ck(m["version"] == server_version, f"manifest version = server.py APP_VERSION ({m['version']} vs {server_version})")
+_ui_html = _read("app/ui/index.html")
+ck(f"|| '{m['version']}';" in _ui_html, f"index.html 版本回退值 = {m['version']}")
 ck("飞牛" not in m["desc"], "desc 无品牌词")
 ck("飞牛" not in m["changelog"], "changelog 无品牌词")
 ck(m["maintainer_url"].endswith("/runiu-cleaner"), f"maintainer_url 指向新仓库名 {m['maintainer_url']}")

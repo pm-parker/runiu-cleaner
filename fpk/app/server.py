@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any, Optional
 from urllib.parse import quote, urlparse
 
-APP_VERSION = "1.1.2"
+APP_VERSION = "1.1.3"
 APP_MODE = "full"
 
 SOCKET_PATH = os.environ.get("CLEANER_SOCKET", "/tmp/runiu-cleaner.sock")
@@ -630,6 +630,13 @@ def collect_volumes(local_vols_meta, docker_root_dir):
                 folders_source = ""
 
         vol_trash = 0
+        # Whether the trash figure is a measurement or a silent zero. The glob
+        # below has to list <mount>/<id>/.@#local/trash, i.e. it needs the mount
+        # root to be listable — the same gate the du fallback just tested. A
+        # package user cannot list /volN (d--------- root:root), so glob returns
+        # [] and vol_trash stays 0 without that meaning "empty". The UI must
+        # show "cannot measure" rather than "0 B"; the flag carries that.
+        trash_measurable = os.access(mp, os.R_OK | os.X_OK)
         for td in glob.glob(os.path.join(mp, "[0-9]*", ".@#local", "trash")):
             vol_trash += du_bytes(td, timeout=5)
         trash_total += vol_trash
@@ -673,8 +680,13 @@ def collect_volumes(local_vols_meta, docker_root_dir):
             "usedBytes": used,
             "availBytes": st.f_bavail * st.f_frsize,
             "metaBytes": meta_bytes,
+            # snapshotBytes only means anything when it came from qgroup (the
+            # one place @snapshot/* is itemised); otherwise it is structurally
+            # 0 and the UI must not render "不足 1 MB". ext4 has no snapshots.
             "snapshotBytes": snapshot_bytes,
+            "snapshotMeasurable": folders_source == "qgroup",
             "trashBytes": vol_trash,
+            "trashMeasurable": trash_measurable,
             "folders": folders,
             "foldersSource": folders_source,
             "detailReason": folders_reason,
@@ -733,6 +745,10 @@ def run_full_audit():
         "docker": docker_info,
         "volumes": vols,
         "trashTotalBytes": trash_total,
+        # False when NO volume's trash could be listed (package user cannot list
+        # /volN): the sum is then structurally 0 and the UI must say "cannot
+        # measure" instead of "回收站共占 0 B".
+        "trashMeasurable": any(v["trashMeasurable"] for v in vols),
         "oldResidues": residues,
     }
 

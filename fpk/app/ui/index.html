@@ -476,6 +476,48 @@ function toggleDockerVolSel(name) { state.selDockerVolumes[name] = !state.selDoc
 function toggleDockerCacheSel() { state.selDockerCache = !state.selDockerCache; render(); }
 function toggleDockerImgSel(id) { state.selDockerImages[id] = !state.selDockerImages[id]; render(); }
 
+// ---- tri-state rendering: a number, "cannot measure", or "not applicable" ----
+// The audit carries zeros that do NOT mean "nothing here": as a package user
+// the app cannot read btrfs qgroups, cannot list /volN, may not be in the docker
+// group. Rendering those zeros as "0 B / 不足 1 MB / 无" told users their disk
+// was clean when it was merely unmeasured. Every unmeasurable item goes through
+// one of these so "measured 0" and "could not measure" never look the same.
+
+// Docker: backend already says WHY (server.py collect_docker reason=noperm|nosock);
+// the UI used to drop it and tell users to go restart Docker — which cannot help
+// when the app itself lacks the group. One function for badge, page, and hero.
+function dockerStatusText(dk) {
+  if (!dk || !dk.available) {
+    if (dk && dk.reason === 'noperm') return '已检测到 Docker，但本应用无权访问（未加入 docker 组）';
+    if (dk && dk.reason === 'nosock') return '未检测到 Docker 服务（未安装或未启动）';
+    return 'Docker 状态未知';
+  }
+  return '';
+}
+// Sidebar badge: a number when measurable, otherwise the shortest honest word.
+function dockerBadge(dk, availBytes) {
+  if (dk && dk.available) return fmtBytes(availBytes);
+  if (dk && dk.reason === 'noperm') return '无权限';
+  return '未运行';
+}
+// Hero pills: keep the disk pills; the fallback must not be a green "all clean"
+// when the only cleanable thing (Docker) could not even be looked at.
+function heroPills(dk, splitPills) {
+  if (splitPills) return splitPills;
+  const why = dockerStatusText(dk);
+  return why
+    ? `<span class="tag amber">${esc(why)}</span>`
+    : '<span class="tag green">无待清理的系统安全项</span>';
+}
+// Snapshot KPI: a real number only when qgroups were readable. The old
+// `bytes < 1 MB ? '不足 1 MB'` turned a structurally-unmeasured 0 into a
+// confident "your snapshots are tiny", which is exactly the lie the product
+// promises not to tell.
+function snapshotKpi(vol) {
+  if (!vol.snapshotMeasurable) return vol.fstype === 'btrfs' ? '无法测量' : '不适用';
+  return vol.snapshotBytes < 1048576 ? '不足 1 MB' : fmtBytes(vol.snapshotBytes);
+}
+
 function renderSidebar() {
   const a = state.audit;
   const sd = a.systemDisk;
@@ -496,7 +538,7 @@ function renderSidebar() {
       icon: '<svg class="ic" viewBox="0 0 24 24"><path d="M12 22c5.523 0 10-4.477 10-10S17.523 2 12 2 2 6.477 2 12s4.477 10 10 10z"/><path d="m9 12 2 2 4-4"/></svg>' },
     { id: 'analyze', label: '空间透视', badge: `${pct}%`, cls: pct >= 85 ? 'red' : '',
       icon: '<svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="5" rx="1.5"/><rect x="13" y="10" width="8" height="11" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/></svg>' },
-    { id: 'docker', label: 'Docker 瘦身', badge: a.docker.available ? fmtBytes(dkAvail) : '未运行', cls: 'warn',
+    { id: 'docker', label: 'Docker 瘦身', badge: dockerBadge(a.docker, dkAvail), cls: 'warn',
       icon: '<svg class="ic" viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>' },
     { id: 'status', label: '存储守卫', badge: a.guards.raidResync ? '重建中' : '正常', cls: a.guards.raidResync ? 'warn' : '',
       icon: '<svg class="ic" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>' }
@@ -564,7 +606,7 @@ function renderCleanView() {
         <div>
           <div class="hero-headline">${dk.available && dkSafe > 0 ? `Docker 可安全释放约 ${fmtBytes(dkSafe)}` : (pct >= 85 ? '系统盘空间紧张' : '系统盘状态正常')}</div>
           <div class="hero-desc">系统盘可用 ${fmtBytes(sd.availBytes)}（另有 ${fmtBytes(sd.reservedBytes)} 系统预留空间防止写满卡死）· 系统级缓存与日志由 fnOS 自行管理</div>
-          <div class="hero-pills">${splitPills || '<span class="tag green">无待清理的系统安全项</span>'}</div>
+          <div class="hero-pills">${heroPills(dk, splitPills)}</div>
           <div class="scan-console">
             <span class="scan-path">$ ${state.busy ? esc(state.busyLabel) : `最近扫描：${esc(a.scannedAt)} · 耗时 ${(a.elapsedMs / 1000).toFixed(2)}s`}</span>
             <span style="color:#64748B;">白名单保护</span>
@@ -606,8 +648,8 @@ function renderCleanView() {
           <div class="clean-row-l">
             <div class="row-ico blue"><svg class="ic" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></div>
             <div>
-              <div class="row-title">回收站共占 ${fmtBytes(a.trashTotalBytes)}</div>
-              <div class="row-sub">${a.volumes.map(v => `${v.name} ${fmtBytes(v.trashBytes)}`).join(' · ') || '无'}</div>
+              <div class="row-title">${a.trashMeasurable ? `回收站共占 ${fmtBytes(a.trashTotalBytes)}` : '回收站占用无法测量'}</div>
+              <div class="row-sub">${a.trashMeasurable ? (a.volumes.map(v => `${v.name} ${fmtBytes(v.trashBytes)}`).join(' · ') || '无') : '当前以独立包用户运行，无权限列出各存储空间的回收站目录；请点击在系统「文件管理 → 回收站」中查看'}</div>
             </div>
           </div>
           <span class="btn sm">详情 →</span>
@@ -715,8 +757,8 @@ function renderAnalyzeView() {
       body = `
         <div class="grid-3" style="margin-bottom:16px;">
           <div class="kpi"><div class="kpi-k">已用 / 总容量</div><div class="kpi-v">${fmtBytes(vol.usedBytes)} / ${fmtBytes(vol.totalBytes)}</div><div class="kpi-s">可用 ${fmtBytes(vol.availBytes)}</div></div>
-          <div class="kpi"><div class="kpi-k">快照独占空间</div><div class="kpi-v">${vol.snapshotBytes < 1048576 ? '不足 1 MB' : fmtBytes(vol.snapshotBytes)}</div><div class="kpi-s">直接读取卷配额，零硬盘负载</div></div>
-          <div class="kpi"><div class="kpi-k">回收站占用</div><div class="kpi-v" style="color:var(--fn-blue)">${fmtBytes(vol.trashBytes)}</div><div class="kpi-s">清空后立即释放</div></div>
+          <div class="kpi"><div class="kpi-k">快照独占空间</div><div class="kpi-v"${vol.snapshotMeasurable ? '' : ' style="color:var(--fn-muted)"'}>${snapshotKpi(vol)}</div><div class="kpi-s">${vol.snapshotMeasurable ? '直接读取卷配额，零硬盘负载' : (vol.fstype === 'btrfs' ? '需 root 权限读取 Btrfs 配额' : `${esc(vol.fstype)} 存储池不支持快照`)}</div></div>
+          <div class="kpi"><div class="kpi-k">回收站占用</div><div class="kpi-v"${vol.trashMeasurable ? ' style="color:var(--fn-blue)"' : ''}>${vol.trashMeasurable ? fmtBytes(vol.trashBytes) : '无法测量'}</div><div class="kpi-s">${vol.trashMeasurable ? '清空后立即释放' : '需 root 权限列出回收站目录'}</div></div>
         </div>
         <section class="card">
           <div class="card-head">
@@ -749,7 +791,10 @@ function renderAnalyzeView() {
 
 function renderDockerView() {
   const dk = state.audit.docker;
-  if (!dk.available) return `<div class="card"><div class="card-title">未检测到运行中的 Docker 服务</div></div>`;
+  if (!dk.available) {
+    const why = dockerStatusText(dk);
+    return `<div class="card"><div class="card-title">Docker 信息不可用</div><div class="card-sub">${esc(why)}</div>${dk.reason === 'noperm' ? '<div class="tip-box amber">这不是 Docker 故障，重启或重装 Docker 不会改变任何事。本应用需要加入 docker 组才能读取与清理；请在应用中心卸载后重新安装（安装脚本会把包用户加入 docker 组），或联系管理员将用户 runiu-cleaner 加入 docker 组。</div>' : '<div class="tip-box">如需清理 Docker 占用，请先在 fnOS「应用中心」安装 Docker 并设置好数据卷。</div>'}</div>`;
+  }
   const selBytes = calcSelectedDockerBytes();
   const selVolN = selectedVolumeNames().length;
   const selVolBytes = (dk.danglingVolumes || []).filter(v => state.selDockerVolumes[v.name]).reduce((s, v) => s + Math.max(0, v.sizeBytes || 0), 0);
@@ -1009,7 +1054,7 @@ function openContainerDrawer(i) {
   openDrawer(c.name, `<div class="kv"><span class="kv-k">状态</span><span class="kv-v">${esc(c.status)}</span></div><div class="kv"><span class="kv-k">内部写入</span><span class="kv-v">${fmtBytes(c.writableBytes)}</span></div><div class="kv"><span class="kv-k">日志占用</span><span class="kv-v">${fmtBytes(c.logBytes)}</span></div><div class="tip-box ${c.warn ? 'amber' : ''}">${esc(c.advice)}</div>`);
 }
 function openTrashDrawer() {
-  openDrawer('各卷回收站占用', state.audit.volumes.map(v => `<div class="kv"><span class="kv-k">${esc(v.name)}</span><span class="kv-v">${fmtBytes(v.trashBytes)}</span></div>`).join('') + '<div class="tip-box">请前往系统原生「文件管理 → 回收站」清空，避免绕过系统破坏文件索引。</div>');
+  openDrawer('各卷回收站占用', (state.audit.trashMeasurable ? state.audit.volumes.map(v => `<div class="kv"><span class="kv-k">${esc(v.name)}</span><span class="kv-v">${v.trashMeasurable ? fmtBytes(v.trashBytes) : '无法测量'}</span></div>`).join('') : '<div class="card-sub">当前以独立包用户运行，无权限列出各存储空间的回收站目录，无法给出占用数字。</div>') + '<div class="tip-box">请前往系统原生「文件管理 → 回收站」查看与清空，避免绕过系统破坏文件索引。</div>');
 }
 function openGhostDrawer() {
   const gf = state.audit.ghostFiles || { available: false, items: [] };
@@ -1059,7 +1104,7 @@ async function openHistoryDrawer() {
 }
 
 function openAboutDrawer() {
-  const ver = (state.audit && state.audit.version) || '1.1.2';
+  const ver = (state.audit && state.audit.version) || '1.1.3';
   const repoUrl = 'https://github.com/pm-parker/runiu-cleaner';
   openDrawer('关于', `
     <div style="display:flex; align-items:center; gap:12px; margin-bottom:16px;">
