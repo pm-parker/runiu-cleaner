@@ -731,7 +731,7 @@ function renderAnalyzeView() {
               </div>
               <div class="clean-row-r"><div class="size-num">${fmtBytes(f.sizeBytes)}</div></div>
             </div>`).join('') : `<div class="card-sub" style="padding:14px 4px;">${esc(vol.detailReason || '当前以独立包用户运行，无权限按目录细分该卷；上方总量数据仍然准确。')}</div>`}
-        </section>` : '<section class="card"><div class="card-sub">无法读取该卷的目录明细（需要 root 权限读取 Btrfs 配额），仅能显示总量。</div></section>'}
+        </section>`;
     }
   }
 

@@ -1,4 +1,4 @@
-import ast, json, os, re, stat, sys
+import ast, json, os, re, shutil, stat, subprocess, sys, tempfile
 fails = []
 os.chdir(sys.argv[1] if len(sys.argv) > 1 else "fpk")
 def ck(cond, msg):
@@ -101,6 +101,28 @@ try:
 except SyntaxError as e:
     ok = False; print("   ", e)
 ck(ok, "server.py 语法正确（ast 解析，不产生 .pyc）")
+
+print("== [D] UI 内联脚本语法（node --check）")
+# A SyntaxError anywhere in the inline <script> kills the whole block: the
+# browser runs none of it, so the static "正在读取本机真实存储数据..." screen
+# never gets replaced and the app looks hung forever. 1.1.1 shipped exactly
+# that (a leftover ` : '...'` branch from the ext4 detailReason edit) and
+# nothing caught it because every check until now was API-level, never a
+# browser or a parser. node --check is the cheapest gate that would have.
+_js = re.search(r"<script>(.*?)</script>", html, re.S)
+_node = shutil.which("node") or shutil.which("nodejs")
+if not _js:
+    ck(False, "index.html 含内联 <script> 块")
+elif not _node:
+    print("  SKIP  未找到 node/nodejs，跳过 UI 脚本语法检查（不要在发布前跳过）")
+else:
+    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as _f:
+        _f.write(_js.group(1)); _tmp = _f.name
+    try:
+        _r = subprocess.run([_node, "--check", _tmp], capture_output=True, text=True)
+    finally:
+        os.unlink(_tmp)
+    ck(_r.returncode == 0, "index.html 内联脚本语法正确" + ("" if _r.returncode == 0 else f"\n      {_r.stderr.strip()[:400]}"))
 
 print("\n" + ("ALL PASS — 可打包" if not fails else f"{len(fails)} FAIL:\n  " + "\n  ".join(fails)))
 sys.exit(1 if fails else 0)
