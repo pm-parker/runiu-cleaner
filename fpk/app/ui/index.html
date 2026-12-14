@@ -391,7 +391,11 @@ let state = {
   audit: null,
   selDockerCache: true,
   selDockerImages: {},
-  selDockerVolumes: false,
+  // Per-volume selection, keyed by name, same shape as selDockerImages. A
+  // dangling volume is the only irreversible delete in the app, so it gets
+  // the same one-by-one treatment as (re-downloadable) images — never a
+  // single "all" toggle.
+  selDockerVolumes: {},
   pendingModalMode: null
 };
 
@@ -425,6 +429,7 @@ async function loadAudit(forceScan = false) {
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
     state.audit = await resp.json();
     state.selDockerImages = {};
+    state.selDockerVolumes = {};
     if (forceScan) showToast(`扫描完成（耗时 ${(state.audit.elapsedMs / 1000).toFixed(1)}s）`);
   } catch (err) {
     document.getElementById('main-scroll').innerHTML = `<div class="card"><div class="card-title" style="color:var(--fn-red)">读取实机数据失败</div><div class="card-sub" style="margin-top:6px;">${esc(err.message)}</div></div>`;
@@ -455,11 +460,19 @@ function calcSelectedDockerBytes() {
   (dk.unusedImages || []).forEach(img => {
     if (state.selDockerImages[img.id] && img.sizeBytes > 0) total += img.sizeBytes;
   });
-  if (state.selDockerVolumes) total += dk.danglingVolumesBytes || 0;
+  (dk.danglingVolumes || []).forEach(v => {
+    if (state.selDockerVolumes[v.name] && v.sizeBytes > 0) total += v.sizeBytes;
+  });
   return total;
 }
 
-function toggleDockerVolSel() { state.selDockerVolumes = !state.selDockerVolumes; render(); }
+function selectedVolumeNames() {
+  const dk = state.audit.docker;
+  if (!dk || !dk.available) return [];
+  return (dk.danglingVolumes || []).filter(v => state.selDockerVolumes[v.name]).map(v => v.name);
+}
+
+function toggleDockerVolSel(name) { state.selDockerVolumes[name] = !state.selDockerVolumes[name]; render(); }
 function toggleDockerCacheSel() { state.selDockerCache = !state.selDockerCache; render(); }
 function toggleDockerImgSel(id) { state.selDockerImages[id] = !state.selDockerImages[id]; render(); }
 
@@ -738,7 +751,17 @@ function renderDockerView() {
   const dk = state.audit.docker;
   if (!dk.available) return `<div class="card"><div class="card-title">未检测到运行中的 Docker 服务</div></div>`;
   const selBytes = calcSelectedDockerBytes();
+  const selVolN = selectedVolumeNames().length;
+  const selVolBytes = (dk.danglingVolumes || []).filter(v => state.selDockerVolumes[v.name]).reduce((s, v) => s + Math.max(0, v.sizeBytes || 0), 0);
+  const selRevBytes = selBytes - selVolBytes;
   const disabled = state.busy || state.audit.guards.raidResync || selBytes <= 0;
+  // Reversible (cache/images) and irreversible (volumes) are named separately
+  // on the button so a 5 GB cache never makes a 20 MB irreversible delete look
+  // like part of one harmless number.
+  const btnLabel = [
+    selRevBytes > 0 ? `清理 ${fmtBytes(selRevBytes)}` : '',
+    selVolN > 0 ? `删除 ${selVolN} 个卷（${fmtBytes(selVolBytes)}，不可恢复）` : ''
+  ].filter(Boolean).join(' + ') || '清理已选';
 
   return `
     <div class="page-head">
@@ -746,8 +769,8 @@ function renderDockerView() {
         <div class="page-title">Docker 瘦身</div>
         <div class="page-sub">存储位置：${esc(dk.disk)} (${esc(dk.rootDir)}) · 全程走 Docker API；在用数据卷与已停容器绝不触碰</div>
       </div>
-      <button class="btn primary" onclick="openCleanModal('docker')" ${disabled ? 'disabled' : ''}>
-        清理已选 ${selBytes > 0 ? fmtBytes(selBytes) : ''}
+      <button class="btn primary" onclick="openCleanModal('docker')" ${disabled ? 'disabled' : ''}${selVolN > 0 ? ' style="border-color:var(--fn-red);box-shadow:0 0 0 3px rgba(239,68,68,.18);"' : ''}>
+        ${btnLabel}
       </button>
     </div>
 
@@ -774,21 +797,15 @@ function renderDockerView() {
 
     <section class="card">
       <div class="card-head">
-        <div><div class="card-title">未挂载的数据卷 <span class="tag ${dk.danglingVolumesCount ? 'amber' : 'green'}">${dk.danglingVolumesCount ? '需确认 · 不可恢复' : '无'}</span></div><div class="card-sub">没有任何容器（含已停止）引用的数据卷，共 ${dk.danglingVolumesCount} 个 · 删除后数据不可恢复，请逐个核对</div></div>
-      </div>
-      <div class="clean-row" onclick="toggleDockerVolSel()">
-        <div class="clean-row-l">
-          <input type="checkbox" class="chk" ${state.selDockerVolumes && dk.danglingVolumesBytes > 0 ? 'checked' : ''} ${dk.danglingVolumesBytes <= 0 ? 'disabled' : ''}
-            onclick="event.stopPropagation(); toggleDockerVolSel()" />
-          <div class="row-ico amber"><svg class="ic" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></div>
-          <div><div class="row-title">清理全部未挂载数据卷</div><div class="row-sub">执行前请先在下方核对列表：Compose 项目的匿名卷、已删容器的遗留卷都会出现在这里</div></div>
-        </div>
-        <div class="clean-row-r"><span class="tag">${esc(dk.disk)}</span><div class="size-num">${dk.danglingVolumesBytes <= 0 ? '<span class="tag green">无</span>' : fmtBytes(dk.danglingVolumesBytes)}</div></div>
+        <div><div class="card-title">未挂载的数据卷 <span class="tag ${dk.danglingVolumesCount ? 'amber' : 'green'}">${dk.danglingVolumesCount ? '需确认 · 不可恢复' : '无'}</span></div><div class="card-sub">已删除容器（含 docker compose down）后遗留、没有任何容器（含已停止）引用的数据卷，共 ${dk.danglingVolumesCount} 个 · 删除后数据不可恢复，需逐个勾选，不提供一键全选</div></div>
       </div>
       ${dk.danglingVolumes.map(v => `
-        <div class="clean-row" onclick="openVolumeDrawer('${esc(v.name)}')">
+        <div class="clean-row" onclick="toggleDockerVolSel('${esc(v.name)}')">
           <div class="clean-row-l">
-            <div><div class="row-title" style="font-family:ui-monospace,monospace; font-size:12.5px;">${esc(v.name || '(匿名卷)')}</div><div class="row-sub">${esc(v.driver)} · ${v.created >= 0 ? `创建于 ${v.created} 天前` : '创建时间未知'}</div></div>
+            <input type="checkbox" class="chk" ${state.selDockerVolumes[v.name] ? 'checked' : ''}
+              onclick="event.stopPropagation(); toggleDockerVolSel('${esc(v.name)}')" />
+            <div class="row-ico amber"><svg class="ic" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></div>
+            <div><div class="row-title" style="font-family:ui-monospace,monospace; font-size:12.5px;" onclick="event.stopPropagation(); openVolumeDrawer('${esc(v.name)}')" title="点击查看详情">${esc(v.name || '(匿名卷)')}</div><div class="row-sub">${esc(v.driver)} · ${v.created >= 0 ? `创建于 ${v.created} 天前` : '创建时间未知'}</div></div>
           </div>
           <div class="clean-row-r"><div class="size-num">${fmtBytes(v.sizeBytes)}</div></div>
         </div>
@@ -887,11 +904,22 @@ function openCleanModal(mode) {
     const dk = state.audit.docker;
     const total = calcSelectedDockerBytes();
     const imgIds = Object.keys(state.selDockerImages).filter(id => state.selDockerImages[id]);
+    // Split reversible (cache/images) from irreversible (volumes) so the
+    // headline number never hides the destructive part inside a bigger sum.
+    const volNames = selectedVolumeNames();
+    const volBytes = (dk.danglingVolumes || []).filter(v => state.selDockerVolumes[v.name]).reduce((s, v) => s + Math.max(0, v.sizeBytes || 0), 0);
+    const reversible = total - volBytes;
     document.getElementById('modal-head').textContent = '确认执行 Docker 瘦身';
-    document.getElementById('modal-body').innerHTML = `
-      <p>预计在 <strong>${esc(dk.disk)}</strong> 释放 <strong>${fmtBytes(total)}</strong>（绝不触碰在用数据卷与已停容器）。</p>
+    // Markup is built as a string (every string value esc()-escaped, the rest
+    // are numbers) and parsed inertly via DOMParser before being adopted into
+    // the live document — no HTML string is ever assigned to a live element.
+    const html = `
+      ${reversible > 0 ? `<p>预计在 <strong>${esc(dk.disk)}</strong> 释放 <strong>${fmtBytes(reversible)}</strong>（构建缓存与未用镜像，可重新生成/下载）。</p>` : ''}
       ${imgIds.length ? `<div class="tip-box amber">包含 ${imgIds.length} 个未使用的镜像，删除后如再次部署需重新下载。</div>` : ''}
-      ${state.selDockerVolumes && dk.danglingVolumesBytes > 0 ? `<div class="tip-box" style="border-color:var(--fn-red);background:rgba(239,68,68,.08);">包含 <strong>${dk.danglingVolumesCount} 个未挂载数据卷（${fmtBytes(dk.danglingVolumesBytes)}）</strong>，删除后数据<strong>不可恢复</strong>。请确认这些卷不属于暂时停止、日后仍要启动的容器。</div>` : ''}`;
+      ${volNames.length ? `<div class="tip-box" style="border-color:var(--fn-red);background:rgba(239,68,68,.08);"><strong style="color:var(--fn-red);">将永久删除 ${volNames.length} 个未挂载数据卷（${fmtBytes(volBytes)}），数据不可恢复。</strong><br/>这些卷已无任何容器引用（已停止的容器不会出现在这里）。若其中有你还要用的数据，请先取消勾选。${volNames.length <= 8 ? `<ul style="margin:6px 0 0 16px;padding:0;font-family:ui-monospace,monospace;font-size:12px;">${volNames.map(n => `<li>${esc(n)}</li>`).join('')}</ul>` : `<div style="margin-top:4px;font-size:12px;">将删除：${volNames.slice(0, 5).map(esc).join('、')} 等 ${volNames.length} 个</div>`}</div>` : ''}`;
+    const parsed = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html').body;
+    const body = document.getElementById('modal-body');
+    body.replaceChildren(...parsed.childNodes);
   }
   document.getElementById('overlay').classList.add('open');
   document.getElementById('confirm-modal').classList.add('open');
@@ -913,7 +941,7 @@ async function confirmCleanAction() {
       payload = {
         cleanCache: !!state.selDockerCache && state.audit.docker.cacheBytes > 0,
         imageIds: Object.keys(state.selDockerImages).filter(id => state.selDockerImages[id]),
-        pruneVolumes: !!state.selDockerVolumes && (state.audit.docker.danglingVolumesBytes || 0) > 0
+        volumeNames: selectedVolumeNames()
       };
     }
     const resp = await fetch(url, {
@@ -925,7 +953,7 @@ async function confirmCleanAction() {
     if (!resp.ok) throw new Error(data.error || ('HTTP ' + resp.status));
     state.audit = data.audit;
     state.selDockerImages = {};
-    state.selDockerVolumes = false;
+    state.selDockerVolumes = {};
     showToast(`清理完成，实测释放：${fmtDiskMap(data.record.actualByDisk)}`);
   } catch (err) {
     showToast('清理未执行：' + err.message);

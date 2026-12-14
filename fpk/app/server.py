@@ -515,7 +515,7 @@ def collect_docker():
         "containers": containers[:25],
         "volumesTotalBytes": vols_bytes,
         "volumesCount": len(vols_list),
-        "danglingVolumes": dangling_vols[:40],
+        "danglingVolumes": dangling_vols,
         "danglingVolumesCount": len(dangling_vols),
         "danglingVolumesBytes": dangling_vol_bytes,
     }
@@ -747,8 +747,9 @@ def get_audit(force=False):
         return _audit_cache
 
 
-def execute_docker_clean(clean_cache, image_ids, prune_volumes=False):
-    if not clean_cache and not image_ids and not prune_volumes:
+def execute_docker_clean(clean_cache, image_ids, volume_names=None):
+    volume_names = [v for v in (volume_names or []) if isinstance(v, str) and v]
+    if not clean_cache and not image_ids and not volume_names:
         return 400, {"error": "未选择任何 Docker 清理项"}
 
     with _write_lock:
@@ -791,19 +792,31 @@ def execute_docker_clean(clean_cache, image_ids, prune_volumes=False):
             names.append(f"未用镜像 ×{deleted_imgs}")
 
         pruned_vols = 0
-        if prune_volumes:
-            # Re-derive the dangling set at execution time; never trust a
-            # client-supplied list of volume names.
+        skipped_vols = 0
+        deleted_vol_names = []
+        if volume_names:
+            # The client sends the names it SHOWED the user; the dangling set is
+            # re-derived here and the deletion is the intersection. That keeps
+            # the "never trust a client list" property (a name that became
+            # mounted, or was never dangling, is skipped) while making
+            # what-was-seen == what-gets-deleted — a `compose down` after the
+            # scan must not silently add volumes the user never looked at.
             _, df_now = docker_request("GET", "/system/df", timeout=10)
+            dangling_now = set()
             for v in ((df_now or {}).get("Volumes") or []):
                 if int((v.get("UsageData") or {}).get("RefCount") or 0) > 0:
                     continue
                 vname = v.get("Name") or ""
-                if not vname:
+                if vname:
+                    dangling_now.add(vname)
+            for vname in volume_names:
+                if vname not in dangling_now:
+                    skipped_vols += 1
                     continue
                 code, _ = docker_request("DELETE", f"/volumes/{quote(vname, safe='')}", timeout=15)
                 if code in (200, 204):
                     pruned_vols += 1
+                    deleted_vol_names.append(vname)
             if pruned_vols > 0:
                 names.append(f"未挂载数据卷 ×{pruned_vols}")
 
@@ -813,11 +826,18 @@ def execute_docker_clean(clean_cache, image_ids, prune_volumes=False):
         statfs_diff = max(0, after_avail.get(disk_label, 0) - before_avail.get(disk_label, 0))
         actual_bytes = statfs_diff if statfs_diff > 0 else reclaimed_api
 
-        if prune_volumes:
-            est_bytes += int(dk.get("danglingVolumesBytes") or 0)
+        if pruned_vols > 0:
+            # Estimate from what was actually deleted, not from the client's
+            # selection: a volume that vanished between scan and execute was
+            # never freed by us, and counting it would fake an estimate/actual gap.
+            deleted_names = set(deleted_vol_names)
+            est_bytes += sum(int(x.get("sizeBytes") or 0) for x in (dk.get("danglingVolumes") or [])
+                             if x.get("name") in deleted_names)
         note = "已通过 statfs 与 Docker API 核验释放量"
         if est_bytes > 50 * 1024 * 1024 and abs(actual_bytes - est_bytes) / est_bytes > 0.25:
             note = "实测与预估有差异（可能因镜像共享层或 Btrfs 异步空间回收）"
+        if skipped_vols:
+            note += f"；{skipped_vols} 个卷因已挂载或不存在而跳过（与你在列表中看到的不一致，可能在此期间被容器重新引用）"
 
         record = {
             "time": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -917,7 +937,8 @@ class CleanerHandler(BaseHTTPRequestHandler):
         if path == "/api/scan":
             self._send_json(200, get_audit(force=True))
         elif path == "/api/clean-docker":
-            code, res = execute_docker_clean(bool(body.get("cleanCache")), body.get("imageIds") or [], bool(body.get("pruneVolumes")))
+            code, res = execute_docker_clean(bool(body.get("cleanCache")), body.get("imageIds") or [],
+                                             body.get("volumeNames") or [])
             self._send_json(code, res)
         elif path == "/api/settings":
             cur = load_settings()
