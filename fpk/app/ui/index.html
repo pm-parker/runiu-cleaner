@@ -389,9 +389,9 @@ let state = {
   busy: false,
   busyLabel: '',
   audit: null,
-  selSys: { 'sys-log': true, 'pkg-cache': true },
   selDockerCache: true,
   selDockerImages: {},
+  selDockerVolumes: false,
   pendingModalMode: null
 };
 
@@ -447,14 +447,6 @@ function toggleTheme() {
     : '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
 }
 
-function calcSelectedSysByDisk() {
-  const m = {};
-  (state.audit.systemDisk.items || []).forEach(it => {
-    if (!state.selSys[it.id] || it.sizeBytes <= 0) return;
-    Object.entries(it.splitBytes || {}).forEach(([k, v]) => { if (v > 0) m[k] = (m[k] || 0) + v; });
-  });
-  return m;
-}
 
 function calcSelectedDockerBytes() {
   const dk = state.audit.docker;
@@ -463,10 +455,11 @@ function calcSelectedDockerBytes() {
   (dk.unusedImages || []).forEach(img => {
     if (state.selDockerImages[img.id] && img.sizeBytes > 0) total += img.sizeBytes;
   });
+  if (state.selDockerVolumes) total += dk.danglingVolumesBytes || 0;
   return total;
 }
 
-function toggleSysSel(id) { state.selSys[id] = !state.selSys[id]; render(); }
+function toggleDockerVolSel() { state.selDockerVolumes = !state.selDockerVolumes; render(); }
 function toggleDockerCacheSel() { state.selDockerCache = !state.selDockerCache; render(); }
 function toggleDockerImgSel(id) { state.selDockerImages[id] = !state.selDockerImages[id]; render(); }
 
@@ -476,7 +469,6 @@ function renderSidebar() {
   const warnGB = (a.settings && a.settings.warnRemainGB) || 5;
   const pct = sd.totalBytes ? Math.round((sd.usedBytes / sd.totalBytes) * 100) : 0;
   const availGB = sd.availBytes / (1024 ** 3);
-  const sysCleanBytes = Object.values(calcSelectedSysByDisk()).reduce((s, v) => s + v, 0);
   const dkAvail = a.docker.available ? (a.docker.cacheBytes + a.docker.unusedImagesTotalBytes) : 0;
 
   document.getElementById('side-host').textContent = `${a.hostname} · V${a.version}`;
@@ -487,7 +479,7 @@ function renderSidebar() {
   document.getElementById('side-sys-sub').textContent = `可用 ${fmtBytes(sd.availBytes)} / ${fmtBytes(sd.totalBytes)}`;
 
   const navs = [
-    { id: 'clean', label: '智能清理', badge: sysCleanBytes > 0 ? fmtBytes(sysCleanBytes) : '干净', cls: availGB < warnGB ? 'red' : '',
+    { id: 'clean', label: '空间总览', badge: `${pct}%`, cls: pct >= 85 ? 'red' : (availGB < warnGB ? 'amber' : ''),
       icon: '<svg class="ic" viewBox="0 0 24 24"><path d="M12 22c5.523 0 10-4.477 10-10S17.523 2 12 2 2 6.477 2 12s4.477 10 10 10z"/><path d="m9 12 2 2 4-4"/></svg>' },
     { id: 'analyze', label: '空间透视', badge: `${pct}%`, cls: pct >= 85 ? 'red' : '',
       icon: '<svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="5" rx="1.5"/><rect x="13" y="10" width="8" height="11" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/></svg>' },
@@ -525,18 +517,20 @@ function renderCleanView() {
   const offset = circ * (1 - pct / 100);
   const ringColor = pct >= 85 ? '#EF4444' : (pct >= 75 ? '#F59E0B' : '#2B7AFB');
 
-  const splitMap = calcSelectedSysByDisk();
-  const totalSysClean = Object.values(splitMap).reduce((s, v) => s + v, 0);
-  const splitPills = Object.entries(splitMap).map(([k, v]) => `<span class="tag blue">${esc(k)} · ${fmtBytes(v)}</span>`).join('');
+  const dk = a.docker;
+  const dkSafe = dk.available ? (dk.cacheBytes + dk.unusedImagesTotalBytes) : 0;
+  const splitPills = dk.available && dkSafe > 0 ? `<span class="tag blue">${esc(dk.disk)} · Docker 可释放 ${fmtBytes(dkSafe)}</span>` : '';
   const volSummary = a.volumes.map(v => `${v.name} (${fmtBytes(v.totalBytes)})`).join(' · ');
-  const dkTotal = a.docker.available ? (a.docker.cacheBytes + a.docker.unusedImagesTotalBytes) : 0;
+  const dkTotal = dkSafe;
   const resTotal = a.oldResidues.reduce((s, r) => s + r.sizeBytes, 0);
-  const cleanDisabled = state.busy || a.guards.raidResync || totalSysClean <= 0;
+  const ghosts = a.ghostFiles || { available: false, items: [] };
+  const ghostList = ghosts.items || [];
+  const ghostBytes = ghostList.reduce((s, g) => s + g.sizeBytes, 0);
 
   return `
     <div class="page-head">
       <div>
-        <div class="page-title">智能清理</div>
+        <div class="page-title">空间总览</div>
         <div class="page-sub">系统盘 ${fmtBytes(sd.totalBytes)}${volSummary ? ' · ' + volSummary : ''}</div>
       </div>
     </div>
@@ -555,18 +549,18 @@ function renderCleanView() {
           </div>
         </div>
         <div>
-          <div class="hero-headline">${totalSysClean > 0 ? `已选可安全释放 ${fmtBytes(totalSysClean)}` : '暂无可清理的系统安全项'}</div>
-          <div class="hero-desc">系统盘可用 ${fmtBytes(sd.availBytes)}（另有 ${fmtBytes(sd.reservedBytes)} 系统预留空间防止写满卡死）</div>
-          <div class="hero-pills">${splitPills || '<span class="tag green">系统盘当前很干净</span>'}</div>
+          <div class="hero-headline">${dk.available && dkSafe > 0 ? `Docker 可安全释放约 ${fmtBytes(dkSafe)}` : (pct >= 85 ? '系统盘空间紧张' : '系统盘状态正常')}</div>
+          <div class="hero-desc">系统盘可用 ${fmtBytes(sd.availBytes)}（另有 ${fmtBytes(sd.reservedBytes)} 系统预留空间防止写满卡死）· 系统级缓存与日志由 fnOS 自行管理</div>
+          <div class="hero-pills">${splitPills || '<span class="tag green">无待清理的系统安全项</span>'}</div>
           <div class="scan-console">
             <span class="scan-path">$ ${state.busy ? esc(state.busyLabel) : `最近扫描：${esc(a.scannedAt)} · 耗时 ${(a.elapsedMs / 1000).toFixed(2)}s`}</span>
             <span style="color:#64748B;">白名单保护</span>
           </div>
         </div>
         <div class="hero-cta">
-          <button class="btn primary lg" onclick="openCleanModal('sys')" ${cleanDisabled ? 'disabled' : ''}>
-            <svg class="ic" viewBox="0 0 24 24"><path d="M12 22c5.523 0 10-4.477 10-10S17.523 2 12 2 2 6.477 2 12s4.477 10 10 10z"/><path d="m9 12 2 2 4-4"/></svg>
-            ${a.guards.raidResync ? '阵列重建中' : '立即安全清理'}
+          <button class="btn primary lg" onclick="switchNav('docker')" ${a.guards.raidResync ? 'disabled' : ''}>
+            <svg class="ic" viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+            ${a.guards.raidResync ? '阵列重建中' : '前往 Docker 瘦身'}
           </button>
           <button class="btn" onclick="triggerScan()" ${state.busy ? 'disabled' : ''}>
             <svg class="ic ${state.busy ? 'spin' : ''}" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
@@ -574,29 +568,6 @@ function renderCleanView() {
           </button>
         </div>
       </div>
-    </section>
-
-    <section class="card">
-      <div class="card-head">
-        <div>
-          <div class="card-title">系统级安全清理 <span class="tag green">可自动重建</span></div>
-          <div class="card-sub">清理后延迟 2 秒通过 statfs 核验各盘真实释放量</div>
-        </div>
-      </div>
-      ${sd.items.map((it, i) => `
-        <div class="clean-row" onclick="openSysItemDrawer(${i})">
-          <div class="clean-row-l">
-            <input type="checkbox" class="chk" ${state.selSys[it.id] && it.sizeBytes > 0 ? 'checked' : ''} ${it.sizeBytes <= 0 ? 'disabled' : ''}
-              onclick="event.stopPropagation(); toggleSysSel('${esc(it.id)}')" />
-            <div class="row-ico blue"><svg class="ic" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></div>
-            <div><div class="row-title">${esc(it.name)}</div><div class="row-sub">${esc(it.desc)}</div></div>
-          </div>
-          <div class="clean-row-r">
-            <span class="tag">${esc(it.disk)}</span>
-            <div class="size-num">${it.sizeBytes <= 0 ? '<span class="tag green">已清理</span>' : fmtBytes(it.sizeBytes)}</div>
-          </div>
-        </div>
-      `).join('')}
     </section>
 
     <section class="card">
@@ -631,13 +602,13 @@ function renderCleanView() {
 
         <div class="clean-row" style="margin:0" onclick="openGhostDrawer()">
           <div class="clean-row-l">
-            <div class="row-ico ${a.ghostFiles.length ? 'red' : 'green'}"><svg class="ic" viewBox="0 0 24 24"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></div>
+            <div class="row-ico ${!ghosts.available ? '' : (ghostList.length ? 'red' : 'green')}"><svg class="ic" viewBox="0 0 24 24"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></div>
             <div>
-              <div class="row-title">已删除但未释放 · ${a.ghostFiles.length ? fmtBytes(a.ghostFiles.reduce((s,g)=>s+g.sizeBytes,0)) : '0 B'}</div>
-              <div class="row-sub">${a.ghostFiles.length ? esc(a.ghostFiles[0].proc) : '未发现磁盘句柄锁死（已过滤 /memfd）'}</div>
+              <div class="row-title">已删除但未释放 · ${!ghosts.available ? '无法检测' : (ghostList.length ? fmtBytes(ghostBytes) : '0 B')}</div>
+              <div class="row-sub">${!ghosts.available ? '需要 root 权限扫描全部进程句柄，当前以包用户运行' : (ghostList.length ? esc(ghostList[0].proc) : '未发现磁盘句柄锁死（已过滤 /memfd）')}</div>
             </div>
           </div>
-          <span class="tag ${a.ghostFiles.length ? 'red' : 'green'}">${a.ghostFiles.length ? a.ghostFiles.length + ' 项' : '正常'}</span>
+          <span class="tag ${!ghosts.available ? '' : (ghostList.length ? 'red' : 'green')}">${!ghosts.available ? '需 root' : (ghostList.length ? ghostList.length + ' 项' : '正常')}</span>
         </div>
 
         <div class="clean-row" style="margin:0" onclick="openResidueDrawer()">
@@ -716,7 +687,7 @@ function renderAnalyzeView() {
         <div class="card-head">
           <div>
             <div class="card-title">系统盘构成（${fmtBytes(sd.totalBytes)}）</div>
-            <div class="card-sub">已用 ${fmtBytes(sd.usedBytes)} + 预留 ${fmtBytes(sd.reservedBytes)} + 可用 ${fmtBytes(sd.availBytes)} · 点击色块看路径</div>
+            <div class="card-sub">已用 ${fmtBytes(sd.usedBytes)} + 预留 ${fmtBytes(sd.reservedBytes)} + 可用 ${fmtBytes(sd.availBytes)} · 点击色块看路径${sd.breakdownPartial ? ' · 以包用户统计，无权限的子目录计入「其他」' : ''}</div>
           </div>
           <div class="seg-ctrl">
             <button class="seg-btn ${state.analyzeView === 'treemap' ? 'active' : ''}" onclick="setAnalyzeView('treemap')">矩形树图</button>
@@ -736,9 +707,9 @@ function renderAnalyzeView() {
         </div>
         <section class="card">
           <div class="card-head">
-            <div><div class="card-title">${esc(vol.name)} · 顶层目录占用</div><div class="card-sub">文件系统：${esc(vol.fstype)} · 已自动跳过休眠硬盘与网盘挂载</div></div>
+            <div><div class="card-title">${esc(vol.name)} · 顶层目录占用</div><div class="card-sub">文件系统：${esc(vol.fstype)} · 已自动跳过休眠硬盘与网盘挂载${vol.foldersSource === 'du' ? ' · 非 root 无权读取 Btrfs 配额，改为逐目录实测（不含快照/子卷去重）' : ''}</div></div>
           </div>
-          ${vol.folders.map((f, i) => `
+          ${vol.folders.length ? vol.folders.map((f, i) => `
             <div class="clean-row" onclick="openVolFolderDrawer('${esc(vol.id)}', ${i})">
               <div class="clean-row-l" style="flex:1">
                 <div class="row-ico blue"><svg class="ic" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></div>
@@ -746,8 +717,8 @@ function renderAnalyzeView() {
                 <div class="bar-track" style="max-width:220px;"><div class="bar-fill" style="width:${Math.max(2, f.pct)}%; background:var(--fn-blue);"></div></div>
               </div>
               <div class="clean-row-r"><div class="size-num">${fmtBytes(f.sizeBytes)}</div></div>
-            </div>`).join('')}
-        </section>`;
+            </div>`).join('') : `<div class="card-sub" style="padding:14px 4px;">${esc(vol.detailReason || '当前以独立包用户运行，无权限按目录细分该卷；上方总量数据仍然准确。')}</div>`}
+        </section>` : '<section class="card"><div class="card-sub">无法读取该卷的目录明细（需要 root 权限读取 Btrfs 配额），仅能显示总量。</div></section>'}
     }
   }
 
@@ -773,7 +744,7 @@ function renderDockerView() {
     <div class="page-head">
       <div>
         <div class="page-title">Docker 瘦身</div>
-        <div class="page-sub">存储位置：${esc(dk.disk)} (${esc(dk.rootDir)}) · 全程走 Docker API，绝不碰数据卷与已停容器</div>
+        <div class="page-sub">存储位置：${esc(dk.disk)} (${esc(dk.rootDir)}) · 全程走 Docker API；在用数据卷与已停容器绝不触碰</div>
       </div>
       <button class="btn primary" onclick="openCleanModal('docker')" ${disabled ? 'disabled' : ''}>
         清理已选 ${selBytes > 0 ? fmtBytes(selBytes) : ''}
@@ -803,6 +774,29 @@ function renderDockerView() {
 
     <section class="card">
       <div class="card-head">
+        <div><div class="card-title">未挂载的数据卷 <span class="tag ${dk.danglingVolumesCount ? 'amber' : 'green'}">${dk.danglingVolumesCount ? '需确认 · 不可恢复' : '无'}</span></div><div class="card-sub">没有任何容器（含已停止）引用的数据卷，共 ${dk.danglingVolumesCount} 个 · 删除后数据不可恢复，请逐个核对</div></div>
+      </div>
+      <div class="clean-row" onclick="toggleDockerVolSel()">
+        <div class="clean-row-l">
+          <input type="checkbox" class="chk" ${state.selDockerVolumes && dk.danglingVolumesBytes > 0 ? 'checked' : ''} ${dk.danglingVolumesBytes <= 0 ? 'disabled' : ''}
+            onclick="event.stopPropagation(); toggleDockerVolSel()" />
+          <div class="row-ico amber"><svg class="ic" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></div>
+          <div><div class="row-title">清理全部未挂载数据卷</div><div class="row-sub">执行前请先在下方核对列表：Compose 项目的匿名卷、已删容器的遗留卷都会出现在这里</div></div>
+        </div>
+        <div class="clean-row-r"><span class="tag">${esc(dk.disk)}</span><div class="size-num">${dk.danglingVolumesBytes <= 0 ? '<span class="tag green">无</span>' : fmtBytes(dk.danglingVolumesBytes)}</div></div>
+      </div>
+      ${dk.danglingVolumes.map(v => `
+        <div class="clean-row" onclick="openVolumeDrawer('${esc(v.name)}')">
+          <div class="clean-row-l">
+            <div><div class="row-title" style="font-family:ui-monospace,monospace; font-size:12.5px;">${esc(v.name || '(匿名卷)')}</div><div class="row-sub">${esc(v.driver)} · ${v.created >= 0 ? `创建于 ${v.created} 天前` : '创建时间未知'}</div></div>
+          </div>
+          <div class="clean-row-r"><div class="size-num">${fmtBytes(v.sizeBytes)}</div></div>
+        </div>
+      `).join('') || '<div class="card-sub">当前没有未挂载的数据卷</div>'}
+    </section>
+
+    <section class="card">
+      <div class="card-head">
         <div><div class="card-title">未使用的镜像 Top ${dk.unusedImages.length} <span class="tag amber">逐项确认</span></div><div class="card-sub">删除后如需重新部署需重新下载，网络不佳时可能较慢（不提供一键全选）</div></div>
       </div>
       ${dk.unusedImages.map(img => `
@@ -819,7 +813,7 @@ function renderDockerView() {
 
     <section class="card">
       <div class="card-head">
-        <div><div class="card-title">容器内部写入与日志体检 <span class="tag">只读诊断</span></div><div class="card-sub">数据卷（${dk.volumesCount} 个，${fmtBytes(dk.volumesTotalBytes)}）与已停容器仅只读不删</div></div>
+        <div><div class="card-title">容器内部写入与日志体检 <span class="tag">只读诊断</span></div><div class="card-sub">在用数据卷（${dk.volumesCount - dk.danglingVolumesCount} 个）与已停容器仅只读不删</div></div>
       </div>
       ${dk.containers.map((c, idx) => `
         <div class="clean-row" onclick="openContainerDrawer(${idx})">
@@ -895,8 +889,9 @@ function openCleanModal(mode) {
     const imgIds = Object.keys(state.selDockerImages).filter(id => state.selDockerImages[id]);
     document.getElementById('modal-head').textContent = '确认执行 Docker 瘦身';
     document.getElementById('modal-body').innerHTML = `
-      <p>预计在 <strong>${esc(dk.disk)}</strong> 释放 <strong>${fmtBytes(total)}</strong>（绝不触碰数据卷与已停容器）。</p>
-      ${imgIds.length ? `<div class="tip-box amber">包含 ${imgIds.length} 个未使用的镜像，删除后如再次部署需重新下载。</div>` : ''}`;
+      <p>预计在 <strong>${esc(dk.disk)}</strong> 释放 <strong>${fmtBytes(total)}</strong>（绝不触碰在用数据卷与已停容器）。</p>
+      ${imgIds.length ? `<div class="tip-box amber">包含 ${imgIds.length} 个未使用的镜像，删除后如再次部署需重新下载。</div>` : ''}
+      ${state.selDockerVolumes && dk.danglingVolumesBytes > 0 ? `<div class="tip-box" style="border-color:var(--fn-red);background:rgba(239,68,68,.08);">包含 <strong>${dk.danglingVolumesCount} 个未挂载数据卷（${fmtBytes(dk.danglingVolumesBytes)}）</strong>，删除后数据<strong>不可恢复</strong>。请确认这些卷不属于暂时停止、日后仍要启动的容器。</div>` : ''}`;
   }
   document.getElementById('overlay').classList.add('open');
   document.getElementById('confirm-modal').classList.add('open');
@@ -906,7 +901,7 @@ async function confirmCleanAction() {
   const mode = state.pendingModalMode;
   closeModal();
   state.busy = true;
-  state.busyLabel = mode === 'sys' ? '正在执行白名单安全清理并核验释放量...' : '正在通过 Docker API 清理并核验释放量...';
+  state.busyLabel = mode === 'sys' ? '正在清理...' : '正在通过 Docker API 清理并核验释放量...';
   render();
   try {
     let url = `${API_BASE}/api/clean`;
@@ -917,7 +912,8 @@ async function confirmCleanAction() {
       url = `${API_BASE}/api/clean-docker`;
       payload = {
         cleanCache: !!state.selDockerCache && state.audit.docker.cacheBytes > 0,
-        imageIds: Object.keys(state.selDockerImages).filter(id => state.selDockerImages[id])
+        imageIds: Object.keys(state.selDockerImages).filter(id => state.selDockerImages[id]),
+        pruneVolumes: !!state.selDockerVolumes && (state.audit.docker.danglingVolumesBytes || 0) > 0
       };
     }
     const resp = await fetch(url, {
@@ -929,6 +925,7 @@ async function confirmCleanAction() {
     if (!resp.ok) throw new Error(data.error || ('HTTP ' + resp.status));
     state.audit = data.audit;
     state.selDockerImages = {};
+    state.selDockerVolumes = false;
     showToast(`清理完成，实测释放：${fmtDiskMap(data.record.actualByDisk)}`);
   } catch (err) {
     showToast('清理未执行：' + err.message);
@@ -973,6 +970,12 @@ function openVolFolderDrawer(vid, i) {
   const f = v.folders[i];
   openDrawer(f.name, `<div class="kv"><span class="kv-k">占用空间</span><span class="kv-v">${fmtBytes(f.sizeBytes)}</span></div><div class="kv"><span class="kv-k">占卷比例</span><span class="kv-v">${f.pct}%</span></div><div class="path-box">${esc(f.path)}</div><div class="tip-box">${esc(f.desc)}</div>`);
 }
+function openVolumeDrawer(name) {
+  const dk = state.audit.docker;
+  const v = (dk.danglingVolumes || []).find(x => x.name === name);
+  if (!v) return;
+  openDrawer('未挂载数据卷', `<div class="kv"><span class="kv-k">卷名</span><span class="kv-v" style="font-family:ui-monospace,monospace;font-size:12px;">${esc(v.name || '(匿名卷)')}</span></div><div class="kv"><span class="kv-k">占用空间</span><span class="kv-v">${fmtBytes(v.sizeBytes)}</span></div><div class="kv"><span class="kv-k">驱动</span><span class="kv-v">${esc(v.driver)}</span></div><div class="kv"><span class="kv-k">创建时间</span><span class="kv-v">${v.created >= 0 ? v.created + ' 天前' : '未知'}</span></div><div class="tip-box amber">没有任何容器（包括已停止的）引用该卷。若它属于你暂时下线、日后还要恢复的容器，请不要删除。删除后数据不可恢复。</div>`);
+}
 function openContainerDrawer(i) {
   const c = state.audit.docker.containers[i];
   openDrawer(c.name, `<div class="kv"><span class="kv-k">状态</span><span class="kv-v">${esc(c.status)}</span></div><div class="kv"><span class="kv-k">内部写入</span><span class="kv-v">${fmtBytes(c.writableBytes)}</span></div><div class="kv"><span class="kv-k">日志占用</span><span class="kv-v">${fmtBytes(c.logBytes)}</span></div><div class="tip-box ${c.warn ? 'amber' : ''}">${esc(c.advice)}</div>`);
@@ -981,7 +984,9 @@ function openTrashDrawer() {
   openDrawer('各卷回收站占用', state.audit.volumes.map(v => `<div class="kv"><span class="kv-k">${esc(v.name)}</span><span class="kv-v">${fmtBytes(v.trashBytes)}</span></div>`).join('') + '<div class="tip-box">请前往系统原生「文件管理 → 回收站」清空，避免绕过系统破坏文件索引。</div>');
 }
 function openGhostDrawer() {
-  const list = state.audit.ghostFiles;
+  const gf = state.audit.ghostFiles || { available: false, items: [] };
+  if (!gf.available) { openDrawer('已删除但未释放的文件', '<div class="tip-box amber">该检测需要 root 权限枚举全部进程的文件句柄（lsof）。本应用以独立包用户运行，不具备该权限，因此这项无法测量——这不代表"没有"。<br><br>如怀疑有空间被已删文件占用，可在 SSH 下执行 <code>sudo lsof +L1 -nP</code> 查看。</div>'); return; }
+  const list = gf.items || [];
   if (!list.length) { openDrawer('已删除但未释放的文件', '<div class="tip-box">当前未发现被进程占用的已删磁盘文件（已自动过滤 /memfd 内存映射）。</div>'); return; }
   openDrawer('已删除但未释放的文件', list.map(g => `<div class="card" style="padding:12px;"><div class="kv"><span class="kv-k">进程</span><span class="kv-v">${esc(g.proc)}</span></div><div class="kv"><span class="kv-k">体积</span><span class="kv-v" style="color:var(--fn-red)">${fmtBytes(g.sizeBytes)}</span></div><div class="path-box">${esc(g.path)}</div><div class="tip-box amber">${esc(g.advice)}</div></div>`).join(''));
 }
@@ -1026,7 +1031,7 @@ async function openHistoryDrawer() {
 }
 
 function openAboutDrawer() {
-  const ver = (state.audit && state.audit.version) || '1.0.3';
+  const ver = (state.audit && state.audit.version) || '1.0.4';
   const repoUrl = 'https://github.com/pm-parker/fnos-cleaner';
   openDrawer('关于', `
     <div style="display:flex; align-items:center; gap:12px; margin-bottom:16px;">
@@ -1049,7 +1054,7 @@ function openAboutDrawer() {
 }
 
 function openSettingsDrawer() {
-  const s = (state.audit && state.audit.settings) || { warnRemainGB: 5, journalMaxMB: 500, protectSleep: true };
+  const s = (state.audit && state.audit.settings) || { warnRemainGB: 5, protectSleep: true };
   openDrawer('设置', `
     <div class="kv" style="align-items:center;">
       <div><div class="row-title">系统盘预警阈值</div><div class="row-sub">剩余低于此值时标红提醒</div></div>
@@ -1057,14 +1062,6 @@ function openSettingsDrawer() {
         <option value="3" ${s.warnRemainGB===3?'selected':''}>剩余 &lt; 3 GB</option>
         <option value="5" ${s.warnRemainGB===5?'selected':''}>剩余 &lt; 5 GB</option>
         <option value="10" ${s.warnRemainGB===10?'selected':''}>剩余 &lt; 10 GB</option>
-      </select>
-    </div>
-    <div class="kv" style="align-items:center;">
-      <div><div class="row-title">系统日志上限</div><div class="row-sub">写独立 drop-in，卸载自动回收</div></div>
-      <select class="sel" onchange="saveSetting({journalMaxMB: Number(this.value)})">
-        <option value="200" ${s.journalMaxMB===200?'selected':''}>200 MB</option>
-        <option value="500" ${s.journalMaxMB===500?'selected':''}>500 MB</option>
-        <option value="1024" ${s.journalMaxMB===1024?'selected':''}>1 GB</option>
       </select>
     </div>
     <div class="kv" style="align-items:center;">

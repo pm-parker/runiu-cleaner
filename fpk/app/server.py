@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
 """
-fnOS Cleaner V1.0.3 (Safe Whitelist Cleaner + Read-Only Audit Backend)
+fnOS Cleaner V1.0.4 (Read-Only Space Audit + Docker API Cleaner Backend)
 
 Zero-dependency Python 3.11 stdlib service listening on a Unix Domain Socket.
-Runs as the package user (run-as=package), never root. Each capability that
-used to rely on root is either granted by a supplementary group or removed:
+Runs as the package user (run-as=package), never root. The audit is honest
+about what a non-root process can and cannot measure:
 
-  docker.sock          -> join-groups: ["docker"]
-  journalctl vacuum    -> join-groups: ["systemd-journal"]
-  gateway socket chgrp -> join-groups: ["www-data"]
-  journald.conf dropin -> REMOVED (modifies system configuration)
-  system package cache -> REMOVED (root-only paths, handled by the OS)
+  docker.sock            -> join-groups: ["docker"] (audit + prune via API)
+  gateway socket chgrp   -> join-groups: ["www-data"]
+  system journal         -> lives on tmpfs (RAM), not offered as a disk item
+  du /                   -> parsed even when du exits 1 on unreadable dirs;
+                            breakdownPartial=True flags the result in the UI
+  lsof +L1 (ghost files) -> root-only; reported as unavailable, never "0 B"
+  btrfs qgroup show      -> root-only; volumes fall back to du on readable dirs
+  system package cache   -> REMOVED (root-only paths, handled by the OS)
 """
 
+import calendar
 import glob
 import http.client
 import json
@@ -29,7 +33,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any, Optional
 from urllib.parse import quote, urlparse
 
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.4"
 APP_MODE = "full"
 
 SOCKET_PATH = os.environ.get("CLEANER_SOCKET", "/tmp/fnos-cleaner.sock")
@@ -264,8 +268,12 @@ def collect_system_disk(local_vols):
                 reserved = rb * bs
 
     dir_sizes = {}
-    rc, out, _ = run_cmd(["du", "-x", "-B1", "--max-depth=1", "/"], timeout=12)
-    if rc == 0:
+    du_partial = False
+    rc, out, err_du = run_cmd(["du", "-x", "-B1", "--max-depth=1", "/"], timeout=12)
+    # du exits 1 when some sub-directories are unreadable (expected when not
+    # root) but still prints every readable entry; only a timeout / missing
+    # binary (rc<0 or empty output) means we have nothing to show.
+    if out.strip():
         for line in out.splitlines():
             parts = line.split("\t", 1)
             if len(parts) == 2:
@@ -273,6 +281,7 @@ def collect_system_disk(local_vols):
                     dir_sizes[parts[1].strip()] = int(parts[0].strip())
                 except ValueError:
                     pass
+        du_partial = rc != 0 or "Permission denied" in err_du
 
     os_bytes = dir_sizes.get("/usr", 0) + dir_sizes.get("/boot", 0) + dir_sizes.get("/etc", 0)
     home_bytes = dir_sizes.get("/home", 0) + dir_sizes.get("/root", 0)
@@ -280,30 +289,7 @@ def collect_system_disk(local_vols):
     var_tmp_bytes = dir_sizes.get("/var", 0) + dir_sizes.get("/tmp", 0)
     other_bytes = max(0, used - (os_bytes + home_bytes + opt_bytes + var_tmp_bytes))
 
-    journal_bytes = 0
-    journal_readable = False
-    rc, j_out, _ = run_cmd(["journalctl", "--disk-usage"], timeout=4)
-    if rc == 0:
-        m = re.search(r"take up\s+([0-9.]+\s*[KMGTPE]?i?B?)", j_out, re.I)
-        if m:
-            journal_bytes = parse_human_bytes(m.group(1))
-            journal_readable = True
-        # Without the systemd-journal group journalctl still exits 0 but prints
-        # "No journal files were found"; that is "no access", not "0 bytes".
-    sys_items = [
-        {
-            "id": "sys-log",
-            "name": "系统旧日志",
-            "desc": "已归档的系统运行日志，清理后自动续写",
-            "disk": "系统盘",
-            "sizeBytes": journal_bytes,
-            "splitBytes": {"系统盘": journal_bytes},
-            "path": "/var/log/journal",
-            "rule": "仅收缩历史归档日志，绝不触碰正在写入的活动日志句柄；不删除 /var/log 下的任何文件。",
-            "disabled": not journal_readable,
-            "disabledReason": "" if journal_readable else "当前运行用户无权读取系统日志（缺少 systemd-journal 组），该功能已禁用。",
-        },
-    ]
+    sys_items = []
 
     breakdown = [
         {
@@ -338,7 +324,7 @@ def collect_system_disk(local_vols):
             "id": "tmp", "name": "系统临时与日志", "sizeBytes": var_tmp_bytes,
             "color": "#10B981", "grad": "linear-gradient(135deg,#34D399,#059669)",
             "tag": "只读", "path": "/var 与 /tmp",
-            "advice": "旧日志可在「智能清理」中收缩；其余为系统运行态目录，由系统自行管理。",
+            "advice": "系统运行态目录由系统自行管理，日志与临时文件会自动轮转。",
             "canOpenFM": False,
         },
         {
@@ -357,16 +343,27 @@ def collect_system_disk(local_vols):
         "usedBytes": used,
         "availBytes": avail,
         "reservedBytes": reserved,
+        "breakdownPartial": du_partial,
         "items": sys_items,
         "breakdown": breakdown,
     }
 
 
 def collect_ghost_files():
+    """Deleted-but-open files need lsof over every process, which is root-only.
+    As a package user lsof only sees our own process, so an empty list means
+    "cannot measure", not "0 B". Say so instead of showing a green check."""
+    if os.getuid() == 0:
+        rc, out, _ = run_cmd(["lsof", "+L1", "-nP"], timeout=6)
+    else:
+        rc = -1
+        out = ""
+        # A non-root lsof still exits 0 but only lists the caller's own files.
+        rc_probe, _, _ = run_cmd(["lsof", "-nP", "-c", "init", "-c", "systemd"], timeout=4)
+        if rc_probe == 0:
+            return {"available": False, "reason": "noperm", "items": []}
+        return {"available": False, "reason": "nolsof", "items": []}
     ghosts = []
-    rc, out, _ = run_cmd(["lsof", "+L1", "-nP"], timeout=6)
-    if rc != 0:
-        return ghosts
     seen = set()
     for line in out.splitlines()[1:]:
         parts = line.split()
@@ -396,7 +393,7 @@ def collect_ghost_files():
             "advice": "该文件已被删除，但进程仍占着句柄导致空间未释放。重启对应服务或容器即可立刻拿回空间。",
         })
     ghosts.sort(key=lambda x: x["sizeBytes"], reverse=True)
-    return ghosts[:10]
+    return {"available": True, "reason": "", "items": ghosts[:10]}
 
 
 def collect_docker():
@@ -482,6 +479,23 @@ def collect_docker():
     bc_bytes = sum(int(b.get("Size") or 0) for b in bc_list if not b.get("InUse"))
     vols_list = df.get("Volumes") or []
     vols_bytes = sum(int((v.get("UsageData") or {}).get("Size") or 0) for v in vols_list if (v.get("UsageData") or {}).get("Size", -1) >= 0)
+    # /system/df reports every volume with its refcount; "dangling" = no
+    # container (running or stopped) references it any more.
+    dangling_vols = []
+    for v in vols_list:
+        if int(v.get("UsageData", {}).get("RefCount") or 0) > 0:
+            continue
+        sz = int((v.get("UsageData") or {}).get("Size") or 0)
+        if sz < 0:
+            continue
+        dangling_vols.append({
+            "name": v.get("Name") or "",
+            "driver": v.get("Driver") or "",
+            "sizeBytes": sz,
+            "created": _volume_created_days(v.get("CreatedAt") or ""),
+        })
+    dangling_vols.sort(key=lambda x: x["sizeBytes"], reverse=True)
+    dangling_vol_bytes = sum(x["sizeBytes"] for x in dangling_vols)
 
     total_docker_bytes = images_total + writable_total + bc_bytes + vols_bytes
     return {
@@ -501,7 +515,21 @@ def collect_docker():
         "containers": containers[:25],
         "volumesTotalBytes": vols_bytes,
         "volumesCount": len(vols_list),
+        "danglingVolumes": dangling_vols[:40],
+        "danglingVolumesCount": len(dangling_vols),
+        "danglingVolumesBytes": dangling_vol_bytes,
     }
+
+def _volume_created_days(created_at: str) -> int:
+    """Docker CreatedAt looks like '2025-11-02T08:12:33Z' (RFC3339, UTC)."""
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})T", created_at)
+    if not m:
+        return -1
+    try:
+        created = calendar.timegm(time.struct_time((int(m.group(1)), int(m.group(2)), int(m.group(3)), 0, 0, 0, 0, 0, 0)))
+    except Exception:
+        return -1
+    return max(0, int((time.time() - created) // 86400))
 
 
 def collect_volumes(local_vols_meta, docker_root_dir):
@@ -522,6 +550,8 @@ def collect_volumes(local_vols_meta, docker_root_dir):
         snapshot_bytes = 0
         folders = []
 
+        folders_source = ""
+        folders_reason = ""
         if fstype == "btrfs":
             rc, u_out, _ = run_cmd(["btrfs", "filesystem", "usage", "-b", mp], timeout=5)
             if rc == 0:
@@ -530,8 +560,11 @@ def collect_volumes(local_vols_meta, docker_root_dir):
                         m = re.search(r"Used:(\d+)", line)
                         if m:
                             meta_bytes = int(m.group(1))
+            # qgroup show needs root; without it we fall back to du on the
+            # user-visible share directories below and say so in the UI.
             rc, q_out, _ = run_cmd(["btrfs", "qgroup", "show", "--raw", "-r", mp], timeout=5)
             if rc == 0:
+                folders_source = "qgroup"
                 for line in q_out.splitlines()[2:]:
                     parts = line.split()
                     if len(parts) >= 5:
@@ -547,6 +580,46 @@ def collect_volumes(local_vols_meta, docker_root_dir):
                                 "path": mp if path_name == "<toplevel>" else os.path.join(mp, path_name),
                                 "desc": "直接读取 Btrfs 卷配额，零磁盘扫描负载",
                             })
+        if not folders and fstype == "btrfs":
+            # qgroup show was refused (root-only). The only zero-root fallback
+            # is du on <mount>/<id>/<share>, which needs the mount root to be
+            # listable; on fnOS /volN is d--------- root:root for a package
+            # user, so in practice this is unavailable and we must say so
+            # instead of returning an empty list that the UI renders as "0 B".
+            try:
+                if os.access(mp, os.R_OK | os.X_OK):
+                    folders_source = "du"
+                    for entry in sorted(os.listdir(mp)):
+                        if not entry.isdigit():
+                            continue
+                        sp = os.path.join(mp, entry)
+                        try:
+                            names = os.listdir(sp)
+                        except OSError:
+                            continue
+                        for share in names:
+                            if share.startswith("@"):
+                                continue
+                            share_path = os.path.join(sp, share)
+                            try:
+                                if not os.path.isdir(share_path) or os.path.islink(share_path):
+                                    continue
+                            except OSError:
+                                continue
+                            sb = du_bytes(share_path, timeout=8, one_fs=True)
+                            if sb > 64 * 1024 * 1024:
+                                folders.append({
+                                    "name": share,
+                                    "sizeBytes": sb,
+                                    "pct": round((sb / used) * 100, 2) if used > 0 else 0,
+                                    "path": share_path,
+                                    "desc": "按共享文件夹实测（非 root 无权限读取 Btrfs 配额，改为逐目录统计）",
+                                })
+            except OSError:
+                pass
+            if not folders:
+                folders_reason = "需要 root 权限读取 Btrfs 配额（或列出存储空间根目录），当前以独立包用户运行，无法按目录细分；总量数据仍然准确。"
+                folders_source = ""
 
         vol_trash = 0
         for td in glob.glob(os.path.join(mp, "[0-9]*", ".@#local", "trash")):
@@ -595,6 +668,8 @@ def collect_volumes(local_vols_meta, docker_root_dir):
             "snapshotBytes": snapshot_bytes,
             "trashBytes": vol_trash,
             "folders": folders,
+            "foldersSource": folders_source,
+            "detailReason": folders_reason,
         })
 
     for rb in glob.glob("/var/apps/.appstore-upgrade-rollback-*"):
@@ -664,72 +739,8 @@ def get_audit(force=False):
         return _audit_cache
 
 
-def execute_sys_clean(ids):
-    allowed = {"sys-log"}
-    target_ids = [i for i in (ids or []) if i in allowed]
-    if not target_ids:
-        return 400, {"error": "未选择有效的白名单清理项"}
-
-    with _write_lock:
-        guards = collect_guards()
-        if guards["raidResync"]:
-            return 409, {"error": "存储阵列正在重建校验中，已全局锁定清理操作"}
-        for it in get_audit(force=False)["systemDisk"]["items"]:
-            if it["id"] in target_ids and it.get("disabled"):
-                return 409, {"error": it.get("disabledReason") or "该清理项当前不可用"}
-
-        before_audit = get_audit(force=False)
-        est_by_disk = {}
-        item_names = []
-        for it in before_audit["systemDisk"]["items"]:
-            if it["id"] in target_ids:
-                item_names.append(it["name"])
-                for d_label, b in (it.get("splitBytes") or {}).items():
-                    if b > 0:
-                        est_by_disk[d_label] = est_by_disk.get(d_label, 0) + b
-
-        before_avail = snapshot_avail_bytes(guards["localVolsMeta"])
-        details = []
-
-        if "sys-log" in target_ids:
-            run_cmd(["journalctl", "--rotate"], timeout=8)
-            rc_v, v_out, err_v = run_cmd(["journalctl", "--vacuum-size=32M"], timeout=12)
-            if rc_v != 0:
-                return 409, {"error": f"系统日志收缩失败：{(err_v or v_out).strip()[:160]}"}
-            details.append("已收缩系统旧日志（journalctl --vacuum-size=32M）")
-
-        os.sync()
-        time.sleep(2)
-        after_avail = snapshot_avail_bytes(guards["localVolsMeta"])
-
-        actual_by_disk = {}
-        for d_label in set(list(est_by_disk.keys()) + ["系统盘"]):
-            if d_label in before_avail and d_label in after_avail:
-                diff = max(0, after_avail[d_label] - before_avail[d_label])
-                if d_label in est_by_disk or diff > 0:
-                    actual_by_disk[d_label] = diff
-
-        est_total = sum(est_by_disk.values())
-        act_total = sum(actual_by_disk.values())
-        note = "已通过 statfs 核验真实释放量"
-        if est_total > 20 * 1024 * 1024 and abs(act_total - est_total) / est_total > 0.2:
-            note = "实测与预估存在差异（可能因后台进程同时写入或 Btrfs 事务异步回收）"
-
-        record = {
-            "time": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "scope": "智能清理",
-            "items": "、".join(item_names),
-            "estimatedByDisk": est_by_disk,
-            "actualByDisk": actual_by_disk,
-            "note": note,
-        }
-        append_history(record)
-        new_audit = get_audit(force=True)
-        return 200, {"ok": True, "record": record, "details": details, "audit": new_audit}
-
-
-def execute_docker_clean(clean_cache, image_ids):
-    if not clean_cache and not image_ids:
+def execute_docker_clean(clean_cache, image_ids, prune_volumes=False):
+    if not clean_cache and not image_ids and not prune_volumes:
         return 400, {"error": "未选择任何 Docker 清理项"}
 
     with _write_lock:
@@ -771,12 +782,31 @@ def execute_docker_clean(clean_cache, image_ids):
         if deleted_imgs > 0:
             names.append(f"未用镜像 ×{deleted_imgs}")
 
+        pruned_vols = 0
+        if prune_volumes:
+            # Re-derive the dangling set at execution time; never trust a
+            # client-supplied list of volume names.
+            _, df_now = docker_request("GET", "/system/df", timeout=10)
+            for v in ((df_now or {}).get("Volumes") or []):
+                if int((v.get("UsageData") or {}).get("RefCount") or 0) > 0:
+                    continue
+                vname = v.get("Name") or ""
+                if not vname:
+                    continue
+                code, _ = docker_request("DELETE", f"/volumes/{quote(vname, safe='')}", timeout=15)
+                if code in (200, 204):
+                    pruned_vols += 1
+            if pruned_vols > 0:
+                names.append(f"未挂载数据卷 ×{pruned_vols}")
+
         os.sync()
         time.sleep(2)
         after_avail = snapshot_avail_bytes(guards["localVolsMeta"])
         statfs_diff = max(0, after_avail.get(disk_label, 0) - before_avail.get(disk_label, 0))
         actual_bytes = statfs_diff if statfs_diff > 0 else reclaimed_api
 
+        if prune_volumes:
+            est_bytes += int(dk.get("danglingVolumesBytes") or 0)
         note = "已通过 statfs 与 Docker API 核验释放量"
         if est_bytes > 50 * 1024 * 1024 and abs(actual_bytes - est_bytes) / est_bytes > 0.25:
             note = "实测与预估有差异（可能因镜像共享层或 Btrfs 异步空间回收）"
@@ -796,7 +826,13 @@ def execute_docker_clean(clean_cache, image_ids):
 
 class CleanerHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
+        # The package's own status probe hits /api/health every 30 s; logging
+        # it grew cleaner.log to ~0.5 MB/day of pure noise. Keep everything
+        # else, and rotate the file once it passes 512 KB (stderr is the log).
+        if "/api/health" in (args[0] if args else ""):
+            return
         sys.stderr.write(f"[{time.strftime('%H:%M:%S')}] {format % args}\n")
+        _rotate_log_if_large()
 
     def _norm_path(self):
         path = urlparse(self.path).path
@@ -857,7 +893,7 @@ class CleanerHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self._norm_path()
-        if path in ("/api/scan", "/api/clean", "/api/clean-docker", "/api/settings"):
+        if path in ("/api/scan", "/api/clean-docker", "/api/settings"):
             if not self._is_admin():
                 self._send_json(403, {"error": "仅管理员可执行此操作"})
                 return
@@ -872,11 +908,8 @@ class CleanerHandler(BaseHTTPRequestHandler):
 
         if path == "/api/scan":
             self._send_json(200, get_audit(force=True))
-        elif path == "/api/clean":
-            code, res = execute_sys_clean(body.get("ids"))
-            self._send_json(code, res)
         elif path == "/api/clean-docker":
-            code, res = execute_docker_clean(bool(body.get("cleanCache")), body.get("imageIds") or [])
+            code, res = execute_docker_clean(bool(body.get("cleanCache")), body.get("imageIds") or [], bool(body.get("pruneVolumes")))
             self._send_json(code, res)
         elif path == "/api/settings":
             cur = load_settings()
@@ -895,9 +928,37 @@ class ThreadingUnixHTTPServer(socketserver.ThreadingMixIn, socketserver.UnixStre
     allow_reuse_address = True
 
 
+LOG_FILE = os.path.join(DATA_DIR, "cleaner.log")
+LOG_MAX_BYTES = 256 * 1024
+_log_rotated_at = 0.0
+
+
+def _rotate_log_if_large():
+    """stderr is redirected to $TRIM_PKGVAR/cleaner.log by cmd/main. Rename it
+    to cleaner.log.1 once past LOG_MAX_BYTES; the open fd keeps pointing at the
+    old file so the next lines go to a fresh file after a reopen."""
+    global _log_rotated_at
+    if time.time() - _log_rotated_at < 60:
+        return
+    _log_rotated_at = time.time()
+    try:
+        if os.path.getsize(LOG_FILE) < LOG_MAX_BYTES:
+            return
+        os.replace(LOG_FILE, LOG_FILE + ".1")
+        # Re-point stderr at the new file.
+        sys.stderr.flush()
+        fd = os.open(LOG_FILE, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o640)
+        os.dup2(fd, 2)
+        os.close(fd)
+        sys.stderr = os.fdopen(2, "w", encoding="utf-8", buffering=1)
+    except OSError:
+        pass
+
+
 def main():
     os.makedirs(DATA_DIR, exist_ok=True)
     os.makedirs(os.path.dirname(SOCKET_PATH) or ".", exist_ok=True)
+    _rotate_log_if_large()
     if os.path.exists(SOCKET_PATH):
         os.unlink(SOCKET_PATH)
 

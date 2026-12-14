@@ -4,5 +4,5 @@
   },
   "username": "fnos-cleaner",
   "groupname": "fnos-cleaner",
-  "join-groups": ["docker", "systemd-journal", "www-data"]
+  "join-groups": ["docker", "www-data"]
 }

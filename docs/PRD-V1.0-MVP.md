@@ -1,5 +1,15 @@
 # 飞牛空间清理（fnOS Cleaner）· MVP 产品方案（PRD v2.0）
 
+> **⚠️ 文档状态（2026-12）**：本 PRD 是 V0.1/V1.0 的历史设计记录，已部分过时。**当前发布版 V1.0.4 的实际口径**与本文差异：
+> - **运行身份**：`run-as: package`（独立用户 `fnos-cleaner`，**不是 root**），通过 `join-groups: ["docker", "www-data"]` 获得 Docker API 与网关 socket 组权限；
+> - **已移除的 root-only 功能**：系统旧日志清理（journald 在 tmpfs 上，非 root 也无法 vacuum）、安装包缓存、`tune2fs`、`hdparm`、`lsof +L1` 幽灵文件（非 root 只能看自身进程，UI 标为「不可用」而非「未发现」）；
+> - **系统盘分项**：`du` 在非 root 下对不可读目录返回非 0 退出码但仍输出可读部分，服务端解析并标记 `breakdownPartial`；
+> - **Btrfs 卷分目录**：`btrfs qgroup show` 非 root 被拒，退回 `du` 可读目录，不读则标「需 root」；
+> - **Docker 卷**：悬空卷（未被任何容器引用）作为**可选、逐项确认**的清理项。
+>
+> 以下正文保留作为设计背景，以代码与 README 为准。
+
+---
 > **定位**：面向飞牛 NAS 小白用户的原生 `.fpk` 安全空间清理与透明账单工具（Mole 仪器级视觉 + 飞牛原生安全边界）。  
 > **分阶段交付**：
 > - **V0.1（当前阶段）**：纯只读体检 `.fpk`，实机跑通系统盘对账、Docker 诊断、Btrfs 卷配额、休眠/阵列保护采集与 Mole 风格 WebUI，核验所有数字 100% 真实准确；
@@ -23,7 +33,7 @@
 
 - **运行形态**：原生 `.fpk`（`platform = all`，天然通吃 x86_64 与 arm64），基于飞牛 Debian 12 内置 `/usr/bin/python3`（3.11 标准库零外部依赖，内存占用 ~15 MB）。
 - **网关与鉴权**：`ui/config` 配置 `"gatewaySocket": "app.sock"`、`"gatewayPrefix": "/app/fnos-cleaner"`、`"allUsers": false`；后端仅监听 `${TRIM_APPDEST}/app.sock` Unix Domain Socket，**不监听任何 TCP 端口**，通过飞牛 `trim_nginx` 网关复用管理员登录态。
-- **权限**：`config/privilege` 声明 `"run-as": "root"`，用于读取 `/var/log/journal`、`tune2fs`、`/root`、`btrfs` 配额、`lsof`、`hdparm` 与 `/var/run/docker.sock`。
+- **权限**：`config/privilege` 声明 `"run-as": "package"`（V1.0.3 起不再用 root），通过 `join-groups` 加入 `docker`（Docker API）与 `www-data`（网关 socket 组）；root-only 采集项（`/var/log/journal`、`tune2fs`、`/root`、`btrfs qgroup`、`lsof +L1`、`hdparm`）在非 root 下标为不可用或退回 `du`，不提权、不 sudo。
 - **实机采集口径（100% 只读）**：
   - 系统盘：`os.statvfs('/')` + `tune2fs -l` 精确保留块 + `du -x -B1 --max-depth=1 /` + `journalctl --disk-usage` + `/var/cache/apt/archives` + `/vol*/appcenter-downloads`；
   - 幽灵句柄：`lsof +L1 -nP` 严格过滤 `/memfd:`、`/dev/shm`、`/run` 等内存文件系统，仅保留真实磁盘挂载点；

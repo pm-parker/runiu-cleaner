@@ -20,7 +20,7 @@ ck(not brand, f"包内无中文品牌词「飞牛」 {brand}")
 m = dict(l.split("=", 1) for l in open("manifest", encoding="utf-8").read().splitlines() if "=" in l)
 m = {k.strip(): v.strip() for k, v in m.items()}
 ck(m["display_name"] == "空间清理", f"display_name = {m['display_name']}")
-ck(m["version"] == "1.0.3", f"version = {m['version']}")
+ck(m["version"] == "1.0.4", f"version = {m['version']}")
 ck("飞牛" not in m["desc"], "desc 无品牌词")
 ck("飞牛" not in m["changelog"], "changelog 无品牌词")
 
@@ -41,7 +41,7 @@ ck(pv["defaults"]["run-as"] == "package", "privilege run-as = package")
 ck("root" not in json.dumps(pv), "privilege 不含 root")
 ck(pv.get("username") == "fnos-cleaner" and pv.get("groupname") == "fnos-cleaner", "username/groupname = fnos-cleaner")
 jg = pv.get("join-groups", [])
-ck(set(jg) == {"docker", "systemd-journal", "www-data"}, f"join-groups = {jg}（真机已确认三组均存在）")
+ck(set(jg) == {"docker", "www-data"}, f"join-groups = {jg}（真机已确认两组均存在；journal 在 tmpfs 且无清理路径，已移除 systemd-journal）")
 
 src = open("app/server.py", encoding="utf-8").read()
 for bad, why in [
@@ -53,6 +53,7 @@ for bad, why in [
     ("appcenter-downloads", "不再触碰应用中心下载目录"),
     ("pkg-cache", "安装包缓存项已移除"),
     ("journalMaxMB", "journald 上限设置已移除"),
+    ("sys-log", "journal 不再作为磁盘清理项（在 tmpfs 上，非 root 也无法 vacuum）"),
     ("setuid", "不提权"), ("os.seteuid", "不切 uid"), ("subprocess.*sudo", "不 sudo"),
 ]:
     ck(bad not in src, f"server.py 不含 {bad}（{why}）")
@@ -60,8 +61,11 @@ ck("os.chown(SOCKET_PATH, 0" not in src, "不 chown 给 root")
 ck('os.chown(SOCKET_PATH, -1, gid)' in src, "socket 仅 chgrp 给网关组（不改 uid）")
 ck("X-Trim-Isadmin" in src, "写操作有管理员校验")
 ck('X-Requested-With") != "fnos-cleaner"' in src, "写操作有自定义头校验（CSRF 防护）")
-ck('"disabled": not journal_readable' in src, "无 journal 权限时该清理项被禁用")
+ck('"id": "sys-log"' not in src, "journal 不再作为磁盘清理项")
 ck('"reason": "noperm"' in src, "docker 无权限时给出明确原因")
+ck("breakdownPartial" in src, "du 非 root 部分结果时标记 breakdownPartial")
+ck('run_cmd(["lsof", "+L1"' not in src or src.index('run_cmd(["lsof", "+L1"') > src.index("if os.getuid() == 0:"), "lsof +L1 仅在 root 分支调用（非 root 不作为清理路径）")
+ck("\"available\": False" in src and "noperm" in src, "root-only 功能标记为 available=False 并给出 noperm 原因")
 ck(src.count("os.unlink(") == 2 and all("SOCKET_PATH" in l for l in src.splitlines() if "os.unlink(" in l), "os.unlink 仅用于自身 socket")
 
 for f in os.listdir("cmd"):

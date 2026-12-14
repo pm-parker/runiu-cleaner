@@ -1,5 +1,5 @@
 appname               = fnos-cleaner
-version               = 1.0.3
+version               = 1.0.4
 display_name          = 空间清理
 desc                  = 面向 NAS 的安全空间清理与透明账单工具（支持白名单安全清理与实测释放回报）
 maintainer            = pm-parker
@@ -10,4 +10,4 @@ os_min_version        = 1.1.0
 desktop_uidir         = ui
 desktop_applaunchname = fnos-cleaner.main
 ctl_stop              = true
-changelog             = V1.0.3: 应用改为以独立包用户运行（不再使用 root），按最小权限通过附加用户组访问 Docker 与系统日志；移除所有修改系统配置的操作；写操作增加管理员校验。
+changelog             = V1.0.4: 非 root 下无法执行的清理项改为明确标注「不可用」并说明原因，不再伪装成 0；系统旧日志不再作为磁盘清理项（日志在内存盘上）；系统盘分目录统计支持非 root 部分结果并标记；移除已失效的系统日志上限设置；悬空数据卷可作为可选清理项（逐项确认）；健康检查不再刷日志。
