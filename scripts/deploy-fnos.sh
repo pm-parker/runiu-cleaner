@@ -44,10 +44,18 @@ export FNOS_APP=runiu-cleaner
 
 echo "== deploy finished; verifying on the box via ssh:"
 fnos-ssh 'bash -s' <<'EOF'
-sleep 2
+# The service is restarted by the upgrade and needs a few seconds to come up
+# (status=starting right after update/task); a fixed sleep gave false
+# "app.sock missing" results, so poll for the socket + a 200 on /api/health.
+SOCK=/var/apps/runiu-cleaner/target/app.sock
+for _ in $(seq 1 30); do
+  [ -S "$SOCK" ] && curl -s -o /dev/null --unix-socket "$SOCK" http://localhost/api/health && break
+  sleep 1
+done
 echo "-- manifest:"; grep -E "^version|^display_name" /var/apps/runiu-cleaner/manifest
 echo "-- service process owner (must NOT be root):"
-ps -eo user,group,pid,args | grep -E "[f]nos-cleaner.*server.py|[/]target/server.py" | head
+ps -eo user,group,pid,args | grep -E "runiu-cleaner.*server.py|[/]target/server.py" | grep -v grep | head
 echo "-- package user groups (docker / systemd-journal / www-data expected):"; id runiu-cleaner
-echo "-- app.sock:"; ls -la /var/apps/runiu-cleaner/target/app.sock 2>&1
+echo "-- app.sock:"; ls -la "$SOCK" 2>&1
+echo "-- /api/health:"; curl -s --unix-socket "$SOCK" http://localhost/api/health || echo "no answer from app.sock"; echo
 EOF

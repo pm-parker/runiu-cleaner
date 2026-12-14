@@ -140,7 +140,7 @@ def install(path: str) -> int:
     return 2
 
 
-def uninstall(app: str) -> int:
+def uninstall(app: str, delete_data: bool = True) -> int:
     c = Client()
     c.login()
     print(f"    login ok (admin={c.admin})")
@@ -149,9 +149,16 @@ def uninstall(app: str) -> int:
         print(f"    {app} not installed — nothing to do")
         return 0
     print(f"    uninstalling {app} {a.get('version')} status={a.get('status')}")
-    # Endpoint is uninstall/start (uninstall/task is also accepted but is not
-    # what the web UI calls); no uninstall/status exists, so poll the list.
-    code, r = c.http("POST", "/v1/uninstall/start", body={"appName": app, "customParameters": []})
+    # Endpoint is uninstall/start. Verified against fnOS 1.2.1010: NO parameter
+    # makes it delete @appconf/@appdata/@apphome/@appmeta — neither the web
+    # UI-shaped customParameters=[{name,value}], nor
+    # systemParameters={deleteAppData:true} (that one is at least accepted,
+    # code 0, where customParameters gives 10030), nor a top-level flag (10300
+    # = bad shape). The program dir + package user always survive; if the data
+    # must go too, rm -rf the @app* dirs as root after the uninstall task
+    # finishes (see scripts/purge-app-data.sh).
+    code, r = c.http("POST", "/v1/uninstall/start",
+                     body={"appName": app, "systemParameters": {"deleteAppData": True}})
     _show("uninstall/start", r)
     if code != 200 or r.get("code") not in (0, None):
         return 1
@@ -175,6 +182,8 @@ def installed() -> int:
 
 
 if __name__ == "__main__":
-    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
-    arg = sys.argv[2] if len(sys.argv) > 2 else ""
-    sys.exit({"install": lambda: install(arg), "uninstall": lambda: uninstall(arg), "installed": installed}.get(cmd, lambda: 2)())
+    argv = [a for a in sys.argv[1:] if not a.startswith("--")]
+    cmd = argv[0] if argv else ""
+    arg = argv[1] if len(argv) > 1 else ""
+    sys.exit({"install": lambda: install(arg), "uninstall": lambda: uninstall(arg),
+              "installed": installed}.get(cmd, lambda: 2)())
