@@ -1,5 +1,5 @@
 appname               = runiu-cleaner
-version               = 1.1.1
+version               = 1.1.2
 display_name          = 儒牛清理大师
 desc                  = 儒牛清理大师：面向 fnOS 的安全空间清理与透明账单工具（支持白名单安全清理与实测释放回报）
 maintainer            = pm-parker
@@ -10,4 +10,4 @@ os_min_version        = 1.1.0
 desktop_uidir         = ui
 desktop_applaunchname = runiu-cleaner.main
 ctl_stop              = true
-changelog             = V1.1.1: ext4 存储池（单盘/非 Btrfs）也给出「无法按目录细分」的明确说明，不再显示空白卡片。
+changelog             = V1.1.2: 修复页面一直停在「正在读取本机真实存储数据」的问题（1.1.1 的脚本语法错误）；未挂载的 Docker 数据卷改为逐个勾选，确认框列出的就是实际删除的卷。 | V1.1.1: ext4 存储池（单盘/非 Btrfs）也给出「无法按目录细分」的明确说明，不再显示空白卡片。

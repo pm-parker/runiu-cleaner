@@ -22,7 +22,7 @@ m = {k.strip(): v.strip() for k, v in m.items()}
 ck(m["appname"] == "runiu-cleaner", f"appname = {m['appname']}")
 ck(m["desktop_applaunchname"] == "runiu-cleaner.main", f"desktop_applaunchname = {m['desktop_applaunchname']}")
 ck(m["display_name"] == "儒牛清理大师", f"display_name = {m['display_name']}")
-ck(m["version"] == "1.1.1", f"version = {m['version']}")
+ck(m["version"] == "1.1.2", f"version = {m['version']}")
 ck("飞牛" not in m["desc"], "desc 无品牌词")
 ck("飞牛" not in m["changelog"], "changelog 无品牌词")
 ck(m["maintainer_url"].endswith("/runiu-cleaner"), f"maintainer_url 指向新仓库名 {m['maintainer_url']}")
