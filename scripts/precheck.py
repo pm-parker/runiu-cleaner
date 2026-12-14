@@ -124,5 +124,25 @@ else:
         os.unlink(_tmp)
     ck(_r.returncode == 0, "index.html 内联脚本语法正确" + ("" if _r.returncode == 0 else f"\n      {_r.stderr.strip()[:400]}"))
 
+print("== [E] UI 渲染门禁（tests/render_gate.mjs，真载荷跑 loadAudit/render）")
+# Syntax alone is not enough: render() throwing on a missing field, or a
+# mis-prefixed fetch under /app/<name>/, leaves the SAME stuck loading screen.
+# The gate evaluates the inline script in a vm with a DOM stub, feeds it a real
+# /api/audit payload and asserts the loading text is gone and the views rendered.
+if not _node:
+    print("  SKIP  无 node，跳过渲染门禁")
+else:
+    # cwd is the fpk/ dir (chdir'd at the top); tests/ lives one level up.
+    _root = os.path.abspath(os.path.join(os.getcwd(), ".."))
+    _gate = os.path.join(_root, "tests", "render_gate.mjs")
+    _fix = os.path.join(_root, "tests", "fixtures", "audit-prod.json")
+    if not (os.path.exists(_gate) and os.path.exists(_fix)):
+        ck(False, "渲染门禁脚本/fixture 缺失：" + _gate)
+    else:
+        _r = subprocess.run([_node, _gate, _fix], capture_output=True, text=True, cwd=_root)
+        _fails = [l for l in _r.stdout.splitlines() if l.startswith("  ✗")]
+        _detail = ("\n      " + "\n      ".join(_fails)) if _fails else (_r.stderr.strip()[:400] if _r.returncode else "")
+        ck(_r.returncode == 0, "渲染门禁通过（加载屏消失、无运行时错误、网关前缀正确、卷逐个勾选）" + _detail)
+
 print("\n" + ("ALL PASS — 可打包" if not fails else f"{len(fails)} FAIL:\n  " + "\n  ".join(fails)))
 sys.exit(1 if fails else 0)
