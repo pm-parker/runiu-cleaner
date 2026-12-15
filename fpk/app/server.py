@@ -50,6 +50,12 @@ DEFAULT_SETTINGS = {
 
 _audit_lock = threading.Lock()
 _write_lock = threading.Lock()
+# The cache used to live until an explicit rescan — open the app tomorrow and
+# yesterday's numbers look exactly like today's (the UI prints scannedAt but
+# nothing compares it to now). A TTL makes a plain open refresh itself; the
+# UI additionally renders how old the data is when it is older than this.
+AUDIT_TTL_SEC = 300
+_audit_cache_ts = 0.0
 _audit_cache = None
 
 
@@ -790,13 +796,18 @@ def run_full_audit():
 
 
 def get_audit(force=False):
-    global _audit_cache
+    global _audit_cache, _audit_cache_ts
     with _audit_lock:
-        if _audit_cache is None or force:
-            _audit_cache = run_full_audit()
+        cache = _audit_cache
+        if force or cache is None or (time.time() - _audit_cache_ts) > AUDIT_TTL_SEC:
+            cache = run_full_audit()
+            _audit_cache_ts = time.time()
         else:
-            _audit_cache["settings"] = load_settings()
-        return _audit_cache
+            cache["settings"] = load_settings()
+        # Let the UI state the data's age without trusting the client clock.
+        cache["ageSec"] = int(time.time() - _audit_cache_ts)
+        _audit_cache = cache
+        return cache
 
 
 def execute_docker_clean(clean_cache, image_ids, volume_names=None, container_ids=None, network_ids=None):

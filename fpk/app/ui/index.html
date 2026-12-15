@@ -403,6 +403,18 @@ let state = {
   selDockerNetworks: {}
 };
 
+// M6: a timestamp nobody compares to now is not a staleness signal. The
+// server reports ageSec (computed on its own clock, not the browser's); past
+// the server TTL (300s) the number is amber and says how old, so "yesterday's
+// scan" cannot pass for today's. The timestamp stays for reference.
+function dataAgeBadge(ageSec) {
+  if (ageSec == null || ageSec < 60) return '';
+  const age = ageSec < 3600 ? `${Math.round(ageSec / 60)} 分钟前` : `${(ageSec / 3600).toFixed(1)} 小时前`;
+  return ageSec > 300
+    ? ` · <span class="tag amber" title="数据可能已过时，点「重新扫描」刷新">数据来自 ${age}</span>`
+    : ` · <span style="color:var(--muted);">${age}</span>`;
+}
+
 function fmtBytes(b) {
   if (!b || b <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
@@ -665,7 +677,7 @@ function renderCleanView() {
           <div class="hero-desc">系统盘可用 ${fmtBytes(sd.availBytes)}（另有 ${fmtBytes(sd.reservedBytes)} 系统预留空间防止写满卡死）· 系统级缓存与日志由 fnOS 自行管理</div>
           <div class="hero-pills">${heroPills(dk, splitPills)}</div>
           <div class="scan-console">
-            <span class="scan-path">$ ${state.busy ? esc(state.busyLabel) : `最近扫描：${esc(a.scannedAt)} · 耗时 ${(a.elapsedMs / 1000).toFixed(2)}s`}</span>
+            <span class="scan-path">$ ${state.busy ? esc(state.busyLabel) : `最近扫描：${esc(a.scannedAt)} · 耗时 ${(a.elapsedMs / 1000).toFixed(2)}s${dataAgeBadge(a.ageSec)}`}</span>
             <span style="color:#64748B;">只删 Docker 对象</span>
           </div>
         </div>
@@ -846,6 +858,23 @@ function renderAnalyzeView() {
   `;
 }
 
+// The clean button's text, in priority order: what is happening now (busy),
+// why nothing can happen (RAID), or what WILL happen (selection). Named
+// separately so a 5 GB cache never makes a 20 MB irreversible delete look like
+// part of one harmless number. Containers: recreatable but need reconfig →
+// amber. Networks carry no bytes: count only.
+function dockerCleanButtonLabel(st, s) {
+  if (st.busy) return st.busyLabel || '正在清理...';
+  if (st.audit.guards.raidResync) return '阵列重建中，暂不能清理';
+  const parts = [
+    s.selRevBytes > 0 ? `清理 ${fmtBytes(s.selRevBytes)}` : '',
+    s.selCtnN > 0 ? `删除 ${s.selCtnN} 个已停止容器` : '',
+    s.selNetN > 0 ? `删除 ${s.selNetN} 个未用网络` : '',
+    s.selVolN > 0 ? `删除 ${s.selVolN} 个卷（${fmtBytes(s.selVolBytes)}，不可恢复）` : '',
+  ].filter(Boolean);
+  return parts.join(' + ') || '清理已选';
+}
+
 function renderDockerView() {
   const dk = state.audit.docker;
   if (!dk.available) {
@@ -863,12 +892,10 @@ function renderDockerView() {
   // on the button so a 5 GB cache never makes a 20 MB irreversible delete look
   // like part of one harmless number. Containers are "can be recreated but need
   // reconfiguration" — amber, not red. Networks have no bytes: count only.
-  const btnLabel = [
-    selRevBytes > 0 ? `清理 ${fmtBytes(selRevBytes)}` : '',
-    selCtnN > 0 ? `删除 ${selCtnN} 个已停止容器` : '',
-    selNetN > 0 ? `删除 ${selNetN} 个未用网络` : '',
-    selVolN > 0 ? `删除 ${selVolN} 个卷（${fmtBytes(selVolBytes)}，不可恢复）` : ''
-  ].filter(Boolean).join(' + ') || '清理已选';
+  // M2: a disabled button that only goes grey reads as "stuck" for the 60s+
+  // build/prune can take. While busy the button shows the server-side step and
+  // a spinner; when disabled for another reason it names that reason.
+  const btnLabel = dockerCleanButtonLabel(state, { selRevBytes, selCtnN, selNetN, selVolN, selVolBytes });
 
   return `
     <div class="page-head">
@@ -876,7 +903,8 @@ function renderDockerView() {
         <div class="page-title">Docker 瘦身</div>
         <div class="page-sub">存储位置：${esc(dk.disk)} (${esc(dk.rootDir)}) · 全程走 Docker API；在用数据卷与运行中容器绝不触碰，已停止容器与未用网络需逐个勾选</div>
       </div>
-      <button class="btn primary" onclick="openDockerCleanModal()" ${disabled ? 'disabled' : ''}${selVolN > 0 ? ' style="border-color:var(--fn-red);box-shadow:0 0 0 3px rgba(239,68,68,.18);"' : ''}>
+      <button class="btn primary" onclick="openDockerCleanModal()" ${disabled ? 'disabled' : ''}${selVolN > 0 && !state.busy ? ' style="border-color:var(--fn-red);box-shadow:0 0 0 3px rgba(239,68,68,.18);"' : ''}>
+        ${state.busy ? '<svg class="ic spin" viewBox="0 0 24 24"><path d="M21 12a2 2 0 0 1-2 2H5a2 2 0 0 1 0-4h14a2 2 0 0 1 2 2z"/></svg>' : ''}
         ${btnLabel}
       </button>
     </div>

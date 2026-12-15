@@ -317,5 +317,33 @@ await heroCase("R5 docker on sys disk, sys warn",
   check(/openDockerCleanModal\(\)/.test(html), "M5/M9: the single Docker clean modal is still wired");
 }
 
+// ---- 12. M2/M6: progress you can see, staleness you can read
+{
+  // M6: ageSec past the server TTL must surface as a visible, amber badge — not
+  // just a timestamp. Under 60s: nothing (fresh data needs no badge).
+  const dab = vm.runInContext("dataAgeBadge", sandbox.__ctx);
+  check(dab(20) === "", "M6: 20s-old data shows no age badge");
+  const fresh = dab(120);
+  check(/2 分钟前/.test(fresh) && !/tag amber/.test(fresh), "M6: 2-min-old data shows a muted age, not amber", fresh);
+  const stale = dab(3 * 3600 + 600);
+  check(/3\.2 小时前/.test(stale) && /tag amber/.test(stale) && /数据来自/.test(stale), "M6: 3.2h-old data is an amber 「数据来自」 badge", stale);
+  check(dab(null) === "" && dab(undefined) === "", "M6: missing ageSec (old server) shows no badge");
+
+  // M2: the Docker button must say what it is doing while busy, and why it is
+  // disabled when not busy — never a silent grey button.
+  const lbl = vm.runInContext("dockerCleanButtonLabel", sandbox.__ctx);
+  const sel = { selRevBytes: GB, selCtnN: 0, selNetN: 2, selVolN: 1, selVolBytes: 2 * GB };
+  check(lbl({ busy: true, busyLabel: "正在通过 Docker API 清理并核验释放量..." }, sel) === "正在通过 Docker API 清理并核验释放量...",
+    "M2: busy → the progress label replaces the selection summary");
+  check(lbl({ busy: true, busyLabel: "" }, sel) === "正在清理...", "M2: busy without a label still says 正在清理");
+  check(lbl({ busy: false, audit: { guards: { raidResync: true } } }, sel) === "阵列重建中，暂不能清理",
+    "M2: RAID rebuild → button names the reason");
+  const normal = lbl({ busy: false, audit: { guards: { raidResync: false } } }, sel);
+  check(/清理 1\.00 GB/.test(normal) && /2 个未用网络/.test(normal) && /1 个卷（2\.00 GB，不可恢复）/.test(normal),
+    "M2: normal → reversible and irreversible named separately", normal);
+  // and the busy branch actually carries a spinner next to that label
+  check(/class="ic spin"/.test(html), "M2: Docker clean button markup includes a spinner while busy");
+}
+
 console.log(failed ? "\nFAIL" : "\nPASS");
 process.exit(failed ? 1 : 0);
