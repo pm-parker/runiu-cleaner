@@ -400,8 +400,7 @@ let state = {
   // a `created` container may be a pulled-but-not-started service, and a
   // compose network may belong to a project the user intends to `up` again.
   selDockerContainers: {},
-  selDockerNetworks: {},
-  pendingModalMode: null
+  selDockerNetworks: {}
 };
 
 function fmtBytes(b) {
@@ -696,7 +695,7 @@ function renderCleanView() {
             <div class="row-ico blue"><svg class="ic" viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg></div>
             <div>
               <div class="row-title">Docker 可释放约 ${fmtBytes(dkTotal)}</div>
-              <div class="row-sub">${a.docker.warnContainersCount ? `另有 ${a.docker.warnContainersCount} 个容器内部写入异常偏大` : '容器内部写入正常'}</div>
+              <div class="row-sub">${a.docker.warnContainersCount ? `另有 ${a.docker.warnContainersCount} 个容器可写层偏大（通常是下载/缓存未挂到外部）` : '容器内部写入正常'}</div>
             </div>
           </div>
           <span class="btn sm soft">去处理 →</span>
@@ -877,7 +876,7 @@ function renderDockerView() {
         <div class="page-title">Docker 瘦身</div>
         <div class="page-sub">存储位置：${esc(dk.disk)} (${esc(dk.rootDir)}) · 全程走 Docker API；在用数据卷与运行中容器绝不触碰，已停止容器与未用网络需逐个勾选</div>
       </div>
-      <button class="btn primary" onclick="openCleanModal('docker')" ${disabled ? 'disabled' : ''}${selVolN > 0 ? ' style="border-color:var(--fn-red);box-shadow:0 0 0 3px rgba(239,68,68,.18);"' : ''}>
+      <button class="btn primary" onclick="openDockerCleanModal()" ${disabled ? 'disabled' : ''}${selVolN > 0 ? ' style="border-color:var(--fn-red);box-shadow:0 0 0 3px rgba(239,68,68,.18);"' : ''}>
         ${btnLabel}
       </button>
     </div>
@@ -977,11 +976,14 @@ function renderDockerView() {
       ${dk.containers.map((c, idx) => `
         <div class="clean-row" onclick="openContainerDrawer(${idx})">
           <div class="clean-row-l">
-            <div class="row-ico ${c.warn ? 'red' : 'blue'}"><svg class="ic" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg></div>
+            <div class="row-ico ${c.warn ? 'amber' : 'blue'}"><svg class="ic" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg></div>
             <div><div class="row-title">${esc(c.name)}</div><div class="row-sub">日志 ${fmtBytes(c.logBytes)} · ${c.logRotated ? '已开启轮转' : '未配置轮转'}</div></div>
           </div>
           <div class="clean-row-r">
-            <span class="tag ${c.warn ? 'red' : (c.status === '运行中' ? 'green' : '')}">${c.warn ? '写入异常' : esc(c.status)}</span>
+            <div style="display:flex;gap:6px;align-items:center;justify-content:flex-end;flex-wrap:wrap;">
+              <span class="tag ${c.status === '运行中' ? 'green' : ''}">${esc(c.status)}</span>
+              ${c.warn ? '<span class="tag amber" title="可写层 ≥ 2 GB，这是体积提示不是故障：下载/缓存类容器正常也会很大，但应确认这些目录已挂载到外部存储空间">可写层偏大</span>' : ''}
+            </div>
             <div class="size-num" style="${c.warn ? 'color:var(--fn-red)' : ''}">${fmtBytes(c.writableBytes)}</div>
           </div>
         </div>
@@ -994,11 +996,10 @@ function renderStatusView() {
   const g = state.audit.guards;
   return `
     <div class="page-head">
-      <div><div class="page-title">存储守卫</div><div class="page-sub">底层安全边界与硬件保护状态（不主动唤醒休眠硬盘）</div></div>
+      <div><div class="page-title">存储守卫</div><div class="page-sub">底层安全边界与硬件保护状态（只读 /proc 与挂载表，不唤醒硬盘）</div></div>
     </div>
-    <div class="grid-3" style="margin-bottom:16px;">
+    <div class="grid-2" style="margin-bottom:16px;">
       <div class="kpi"><div class="kpi-k">存储阵列状态</div><div class="kpi-v" style="color:${g.raidResync ? 'var(--fn-amber)' : 'var(--fn-green)'}">${g.raidResync ? '重建校验中' : '全部正常'}</div><div class="kpi-s">共监测 ${g.mdArrays.length} 组软件阵列</div></div>
-      <div class="kpi"><div class="kpi-k">系统升级锁</div><div class="kpi-v" style="color:${g.dpkgLocked ? 'var(--fn-amber)' : 'var(--fn-green)'}">${g.dpkgLocked ? '升级进行中' : '空闲'}</div><div class="kpi-s">更新期间自动锁定清理</div></div>
       <div class="kpi"><div class="kpi-k">已隔离远程挂载</div><div class="kpi-v" style="color:var(--fn-blue)">${g.isolatedMountsCount} 个</div><div class="kpi-s">已自动跳过网盘与聚合挂载</div></div>
     </div>
 
@@ -1032,74 +1033,74 @@ function render() {
 }
 
 // Modals & Clean Execution
-function openCleanModal(mode) {
-  state.pendingModalMode = mode;
-  if (mode === 'sys') {
-    const m = calcSelectedSysByDisk();
-    const lines = Object.entries(m).map(([k, v]) => `<li><strong>${esc(k)}</strong>：预计释放 ${fmtBytes(v)}</li>`).join('');
-    document.getElementById('modal-head').textContent = '确认执行系统安全清理';
-    document.getElementById('modal-body').innerHTML = `
-      <p>将清理已选的可自动重建项：</p>
-      <ul style="margin:10px 0 10px 18px; line-height:1.8;">${lines}</ul>
-      <p style="font-size:12px; color:var(--muted);">清理后延迟 2 秒通过 statfs 核验各盘真实释放量。</p>`;
-  } else {
-    const dk = state.audit.docker;
-    const total = calcSelectedDockerBytes();
-    const imgIds = Object.keys(state.selDockerImages).filter(id => state.selDockerImages[id]);
-    // Split reversible (cache/images) from irreversible (volumes) so the
-    // headline number never hides the destructive part inside a bigger sum.
-    const volNames = selectedVolumeNames();
-    const volBytes = (dk.danglingVolumes || []).filter(v => state.selDockerVolumes[v.name]).reduce((s, v) => s + Math.max(0, v.sizeBytes || 0), 0);
-    const ctnSel = (dk.stoppedContainers || []).filter(c => state.selDockerContainers[c.id]);
-    const ctnBytes = ctnSel.reduce((s, c) => s + Math.max(0, c.writableBytes || 0), 0);
-    const ctnCreated = ctnSel.filter(c => c.state === 'created').length;
-    const netSel = (dk.unusedNetworks || []).filter(n => state.selDockerNetworks[n.id]);
-    const reversible = total - volBytes - ctnBytes;
-    // A short list is shown in full; a long one is summarised. Same rule for
-    // containers and networks as for volumes: the user sees exactly what goes.
-    const listOrSummary = (items, fmt, max = 8) => items.length <= max
-      ? `<ul style="margin:6px 0 0 16px;padding:0;font-family:ui-monospace,monospace;font-size:12px;">${items.map(i => `<li>${fmt(i)}</li>`).join('')}</ul>`
-      : `<div style="margin-top:4px;font-size:12px;">将删除：${items.slice(0, 5).map(fmt).join('、')} 等 ${items.length} 个</div>`;
-    document.getElementById('modal-head').textContent = '确认执行 Docker 瘦身';
-    // Markup is built as a string (every string value esc()-escaped, the rest
-    // are numbers) and parsed inertly via DOMParser before being adopted into
-    // the live document — no HTML string is ever assigned to a live element.
-    const html = `
-      ${reversible > 0 ? `<p>预计在 <strong>${esc(dk.disk)}</strong> 释放 <strong>${fmtBytes(reversible)}</strong>（构建缓存与未用镜像，可重新生成/下载）。</p>` : ''}
-      ${imgIds.length ? `<div class="tip-box amber">包含 ${imgIds.length} 个未使用的镜像，删除后如再次部署需重新下载。</div>` : ''}
-      ${ctnSel.length ? `<div class="tip-box amber"><strong>将删除 ${ctnSel.length} 个已停止的容器</strong>（释放可写层 ${fmtBytes(ctnBytes)}；镜像本体不删）。容器可以重建，但启动参数、环境变量、端口映射需要重新配置。${ctnCreated ? `<br/><b>其中 ${ctnCreated} 个是「已创建但从未启动」</b>——如果是你刚拉取准备部署的服务，请先取消勾选。` : ''}挂载的匿名卷会在下次扫描时变成「未挂载的数据卷」，需再确认一次才会删。${listOrSummary(ctnSel, c => esc(c.name))}</div>` : ''}
-      ${netSel.length ? `<div class="tip-box">将删除 ${netSel.length} 个未使用的网络（不占空间，仅整理）。若对应的 compose 项目你还要 <code>up</code>，compose 会自动重建，但自定义配置会丢。${listOrSummary(netSel, n => esc(n.name))}</div>` : ''}
-      ${volNames.length ? `<div class="tip-box" style="border-color:var(--fn-red);background:rgba(239,68,68,.08);"><strong style="color:var(--fn-red);">将永久删除 ${volNames.length} 个未挂载数据卷（${fmtBytes(volBytes)}），数据不可恢复。</strong><br/>这些卷已无任何容器引用（已停止的容器不会出现在这里）。若其中有你还要用的数据，请先取消勾选。${volNames.length <= 8 ? `<ul style="margin:6px 0 0 16px;padding:0;font-family:ui-monospace,monospace;font-size:12px;">${volNames.map(n => `<li>${esc(n)}</li>`).join('')}</ul>` : `<div style="margin-top:4px;font-size:12px;">将删除：${volNames.slice(0, 5).map(esc).join('、')} 等 ${volNames.length} 个</div>`}</div>` : ''}`;
-    // (volumes block above keeps its own wording; containers/networks use listOrSummary)
-    const parsed = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html').body;
-    const body = document.getElementById('modal-body');
-    body.replaceChildren(...parsed.childNodes);
-  }
+// There is exactly one cleanable thing (Docker), so there is exactly one
+// modal. The old `mode` switch had a 'sys' branch for system-disk items that
+// the backend stopped producing in 1.0.4 (sys_items is always []); it was
+// unreachable AND called an undefined function. Removed rather than kept dead.
+function openDockerCleanModal() {
+  const dk = state.audit.docker;
+  const total = calcSelectedDockerBytes();
+  const imgIds = Object.keys(state.selDockerImages).filter(id => state.selDockerImages[id]);
+  // Split reversible (cache/images) from irreversible (volumes) so the
+  // headline number never hides the destructive part inside a bigger sum.
+  const volNames = selectedVolumeNames();
+  const volBytes = (dk.danglingVolumes || []).filter(v => state.selDockerVolumes[v.name]).reduce((s, v) => s + Math.max(0, v.sizeBytes || 0), 0);
+  const ctnSel = (dk.stoppedContainers || []).filter(c => state.selDockerContainers[c.id]);
+  const ctnBytes = ctnSel.reduce((s, c) => s + Math.max(0, c.writableBytes || 0), 0);
+  const ctnCreated = ctnSel.filter(c => c.state === 'created').length;
+  const netSel = (dk.unusedNetworks || []).filter(n => state.selDockerNetworks[n.id]);
+  const reversible = total - volBytes - ctnBytes;
+  // A short list is shown in full; a long one is summarised. Same rule for
+  // containers and networks as for volumes: the user sees exactly what goes.
+  const listOrSummary = (items, fmt, max = 8) => items.length <= max
+    ? `<ul style="margin:6px 0 0 16px;padding:0;font-family:ui-monospace,monospace;font-size:12px;">${items.map(i => `<li>${fmt(i)}</li>`).join('')}</ul>`
+    : `<div style="margin-top:4px;font-size:12px;">将删除：${items.slice(0, 5).map(fmt).join('、')} 等 ${items.length} 个</div>`;
+  document.getElementById('modal-head').textContent = '确认执行 Docker 瘦身';
+  // Markup is built as a string (every string value esc()-escaped, the rest
+  // are numbers) and parsed inertly via DOMParser before being adopted into
+  // the live document — no HTML string is ever assigned to a live element.
+  const html = `
+    ${reversible > 0 ? `<p>预计在 <strong>${esc(dk.disk)}</strong> 释放 <strong>${fmtBytes(reversible)}</strong>（构建缓存与未用镜像，可重新生成/下载）。</p>` : ''}
+    ${imgIds.length ? `<div class="tip-box amber">包含 ${imgIds.length} 个未使用的镜像，删除后如再次部署需重新下载。</div>` : ''}
+    ${ctnSel.length ? `<div class="tip-box amber"><strong>将删除 ${ctnSel.length} 个已停止的容器</strong>（释放可写层 ${fmtBytes(ctnBytes)}；镜像本体不删）。容器可以重建，但启动参数、环境变量、端口映射需要重新配置。${ctnCreated ? `<br/><b>其中 ${ctnCreated} 个是「已创建但从未启动」</b>——如果是你刚拉取准备部署的服务，请先取消勾选。` : ''}挂载的匿名卷会在下次扫描时变成「未挂载的数据卷」，需再确认一次才会删。${listOrSummary(ctnSel, c => esc(c.name))}</div>` : ''}
+    ${netSel.length ? `<div class="tip-box">将删除 ${netSel.length} 个未使用的网络（不占空间，仅整理）。若对应的 compose 项目你还要 <code>up</code>，compose 会自动重建，但自定义配置会丢。${listOrSummary(netSel, n => esc(n.name))}</div>` : ''}
+    ${volNames.length ? `<div class="tip-box" style="border-color:var(--fn-red);background:rgba(239,68,68,.08);"><strong style="color:var(--fn-red);">将永久删除 ${volNames.length} 个未挂载数据卷（${fmtBytes(volBytes)}），数据不可恢复。</strong><br/>这些卷已无任何容器引用（已停止的容器不会出现在这里）。若其中有你还要用的数据，请先取消勾选。${volNames.length <= 8 ? `<ul style="margin:6px 0 0 16px;padding:0;font-family:ui-monospace,monospace;font-size:12px;">${volNames.map(n => `<li>${esc(n)}</li>`).join('')}</ul>` : `<div style="margin-top:4px;font-size:12px;">将删除：${volNames.slice(0, 5).map(esc).join('、')} 等 ${volNames.length} 个</div>`}</div>` : ''}`;
+  // (volumes block above keeps its own wording; containers/networks use listOrSummary)
+  const parsed = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html').body;
+  const body = document.getElementById('modal-body');
+  body.replaceChildren(...parsed.childNodes);
   document.getElementById('overlay').classList.add('open');
   document.getElementById('confirm-modal').classList.add('open');
 }
 
+// "实测" is reserved for the statfs-measured figure. If the filesystem had not
+// moved yet when we looked (Btrfs async reclaim), the number is Docker's own
+// claim and must be labelled as such — calling it 实测 would be the exact
+// substitution the server stopped doing.
+function freedLabel(rec) {
+  const amt = fmtDiskMap(rec.actualByDisk);
+  // Records written before 1.1.5 carry no actualSource and were always the
+  // statfs figure, so absent → 'statfs', never the 'none' branch.
+  const src = rec.actualSource || 'statfs';
+  if (src === 'statfs') return `实测释放：${amt}`;
+  if (src === 'api') return `Docker 回报释放：${amt}（文件系统尚未反映，稍后重扫可见）`;
+  return '本次未检测到释放量（对象很小或文件系统仍在异步回收）';
+}
+
 async function confirmCleanAction() {
-  const mode = state.pendingModalMode;
   closeModal();
   state.busy = true;
-  state.busyLabel = mode === 'sys' ? '正在清理...' : '正在通过 Docker API 清理并核验释放量...';
+  state.busyLabel = '正在通过 Docker API 清理并核验释放量...';
   render();
   try {
-    let url = `${API_BASE}/api/clean`;
-    let payload = {};
-    if (mode === 'sys') {
-      payload = { ids: Object.keys(state.selSys).filter(k => state.selSys[k]) };
-    } else {
-      url = `${API_BASE}/api/clean-docker`;
-      payload = {
-        cleanCache: !!state.selDockerCache && state.audit.docker.cacheBytes > 0,
-        imageIds: Object.keys(state.selDockerImages).filter(id => state.selDockerImages[id]),
-        volumeNames: selectedVolumeNames(),
-        containerIds: selectedContainerIds(),
-        networkIds: selectedNetworkIds()
-      };
-    }
+    const url = `${API_BASE}/api/clean-docker`;
+    const payload = {
+      cleanCache: !!state.selDockerCache && state.audit.docker.cacheBytes > 0,
+      imageIds: Object.keys(state.selDockerImages).filter(id => state.selDockerImages[id]),
+      volumeNames: selectedVolumeNames(),
+      containerIds: selectedContainerIds(),
+      networkIds: selectedNetworkIds()
+    };
     const resp = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'runiu-cleaner' },
@@ -1112,7 +1113,7 @@ async function confirmCleanAction() {
     state.selDockerVolumes = {};
     state.selDockerContainers = {};
     state.selDockerNetworks = {};
-    showToast(`清理完成，实测释放：${fmtDiskMap(data.record.actualByDisk)}`);
+    showToast(`清理完成，${freedLabel(data.record)}`);
   } catch (err) {
     showToast('清理未执行：' + err.message);
   } finally {
@@ -1143,10 +1144,6 @@ function closeAllOverlays() {
   document.getElementById('overlay').classList.remove('open');
 }
 
-function openSysItemDrawer(i) {
-  const it = state.audit.systemDisk.items[i];
-  openDrawer(it.name, `<div class="kv"><span class="kv-k">所在位置</span><span class="kv-v">${esc(it.disk)}</span></div><div class="kv"><span class="kv-k">实测体积</span><span class="kv-v">${fmtBytes(it.sizeBytes)}</span></div><div class="path-box">${esc(it.path)}</div><div class="tip-box">${esc(it.rule)}</div>`);
-}
 function openSysBlockDrawer(i) {
   const b = state.audit.systemDisk.breakdown[i];
   openDrawer(b.name, `<div class="kv"><span class="kv-k">实测体积</span><span class="kv-v">${fmtBytes(b.sizeBytes)}</span></div><div class="kv"><span class="kv-k">建议</span><span class="kv-v"><span class="tag blue">${esc(b.tag)}</span></span></div><div class="path-box">${esc(b.path)}</div><div class="tip-box">${esc(b.advice)}</div>`);
@@ -1203,14 +1200,18 @@ async function openHistoryDrawer() {
       document.getElementById('drawer-body').innerHTML = '<div class="tip-box">暂无清理记录。每次安全清理后将在此记录预估与实测释放量。</div>';
       return;
     }
-    document.getElementById('drawer-body').innerHTML = list.map(h => `
+    // Same esc()-everything + inert DOMParser pattern as the confirm modal:
+    // no HTML string is ever assigned to a live element.
+    const html = list.map(h => `
       <div class="card" style="padding:13px; margin-bottom:10px;">
         <div style="display:flex; justify-content:space-between; font-size:11.5px; color:var(--muted);"><span>${esc(h.time)}</span><span class="tag blue">${esc(h.scope)}</span></div>
         <div style="font-weight:700; margin:6px 0 4px;">${esc(h.items)}</div>
         <div style="font-size:12.5px; color:var(--muted);">预估：${esc(fmtDiskMap(h.estimatedByDisk))}</div>
-        <div style="font-size:12.5px; color:var(--fn-green); font-weight:700;">实测：${esc(fmtDiskMap(h.actualByDisk))}</div>
+        <div style="font-size:12.5px; color:var(--fn-green); font-weight:700;">${esc(freedLabel(h))}</div>
         <div style="font-size:11.5px; color:var(--muted); margin-top:4px;">${esc(h.note)}</div>
       </div>`).join('');
+    const parsed = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html').body;
+    document.getElementById('drawer-body').replaceChildren(...parsed.childNodes);
   } catch (e) {
     document.getElementById('drawer-body').innerHTML = `<div class="tip-box amber">加载失败：${esc(e.message)}</div>`;
   }
@@ -1240,7 +1241,7 @@ function openAboutDrawer() {
 }
 
 function openSettingsDrawer() {
-  const s = (state.audit && state.audit.settings) || { warnRemainGB: 5, protectSleep: true };
+  const s = (state.audit && state.audit.settings) || { warnRemainGB: 5 };
   openDrawer('设置', `
     <div class="kv" style="align-items:center;">
       <div><div class="row-title">系统盘预警阈值</div><div class="row-sub">剩余低于此值时标红提醒</div></div>
@@ -1250,10 +1251,7 @@ function openSettingsDrawer() {
         <option value="10" ${s.warnRemainGB===10?'selected':''}>剩余 &lt; 10 GB</option>
       </select>
     </div>
-    <div class="kv" style="align-items:center;">
-      <div><div class="row-title">扫描时不唤醒休眠硬盘</div><div class="row-sub">休眠盘直接跳过不唤醒</div></div>
-      <button class="toggle ${s.protectSleep?'on':''}" onclick="saveSetting({protectSleep: ${!s.protectSleep}})"></button>
-    </div>
+    <div class="tip-box" style="margin-top:6px;">只有这一项设置。扫描本身只读文件系统统计（statvfs）和 Docker API，不碰硬盘电源状态，也不读取用户文件，所以没有「休眠盘保护」开关的必要。</div>
   `);
 }
 

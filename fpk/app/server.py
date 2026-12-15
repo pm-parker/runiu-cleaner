@@ -212,11 +212,6 @@ def collect_guards():
         except Exception:
             pass
 
-    dpkg_locked = False
-    rc, out, _ = run_cmd(["fuser", "/var/lib/dpkg/lock-frontend"], timeout=3)
-    if rc == 0 and out.strip():
-        dpkg_locked = True
-
     isolated_mounts = []
     local_vols = []
     try:
@@ -238,7 +233,6 @@ def collect_guards():
     return {
         "raidResync": raid_resync,
         "mdArrays": md_arrays,
-        "dpkgLocked": dpkg_locked,
         "isolatedMountsCount": len(isolated_mounts),
         "isolatedMounts": isolated_mounts[:15],
         "localVolsMeta": local_vols,
@@ -460,7 +454,7 @@ def collect_docker():
             "status": state_s,
             "warn": warn,
             "advice": (
-                "该容器内部写入体积异常偏大，通常是未将下载/缓存目录挂载到外部存储空间，请检查容器卷挂载配置，切勿直接删除容器以免丢数据。"
+                "可写层 ≥ 2 GB。这通常说明下载/缓存目录没有挂载到外部存储空间，数据写进了 Docker 内部层。请检查卷挂载配置；切勿直接删除容器，可写层里可能有唯一副本的数据。"
                 if warn else
                 ("运行正常，日志轮转已开启。" if log_rotated else "建议在 Docker Compose 中为该容器配置日志大小上限。")
             ),
@@ -779,7 +773,6 @@ def run_full_audit():
         "guards": {
             "raidResync": guards["raidResync"],
             "mdArrays": guards["mdArrays"],
-            "dpkgLocked": guards["dpkgLocked"],
             "isolatedMountsCount": guards["isolatedMountsCount"],
             "isolatedMounts": guards["isolatedMounts"],
         },
@@ -933,7 +926,35 @@ def execute_docker_clean(clean_cache, image_ids, volume_names=None, container_id
         time.sleep(2)
         after_avail = snapshot_avail_bytes(guards["localVolsMeta"])
         statfs_diff = max(0, after_avail.get(disk_label, 0) - before_avail.get(disk_label, 0))
-        actual_bytes = statfs_diff if statfs_diff > 0 else reclaimed_api
+        # Three sources of truth, never silently substituted for one another:
+        #   statfs  — what the filesystem actually gave back (the only one the
+        #             user can verify in the fnOS UI); Btrfs may still be doing
+        #             async reclaim 2s after the delete, so 0 here is not a lie.
+        #   api     — what Docker claims it freed (prune only; image/volume/
+        #             container deletes return no byte count).
+        #   est     — what the pre-scan said the selected objects weighed.
+        # actualByDisk reports statfs (filesystem truth) when it moved; if it
+        # did not, we report the api figure AND say so, instead of relabelling
+        # an api number as a statfs measurement.
+        if statfs_diff > 0:
+            actual_bytes, actual_source = statfs_diff, "statfs"
+        elif reclaimed_api > 0:
+            actual_bytes, actual_source = reclaimed_api, "api"
+        else:
+            actual_bytes, actual_source = 0, "none"
+        # api and est are not comparable to a filesystem number on Btrfs within
+        # seconds, so the estimate/actual gap is only flagged when BOTH sides
+        # are the same kind of number (both filesystem-side) and the delete was
+        # big enough for a 25% gap to mean something.
+        if actual_source == "statfs":
+            if est_bytes > 50 * 1024 * 1024 and abs(actual_bytes - est_bytes) / est_bytes > 0.25:
+                note = "按盘实测与预估有差异（可能因镜像共享层或 Btrfs 异步空间回收，稍后重新扫描会更准）"
+            else:
+                note = "释放量已按盘 statfs 实测，与 Docker API 回报一致"
+        elif actual_source == "api":
+            note = "文件系统尚未反映释放量（Btrfs 异步回收中），此数字为 Docker 回报；稍后重新扫描可见实际变化"
+        else:
+            note = "未检测到释放量：所选对象可能很小，或文件系统仍在异步回收；稍后重新扫描"
 
         if pruned_vols > 0:
             # Estimate from what was actually deleted, not from the client's
@@ -942,9 +963,6 @@ def execute_docker_clean(clean_cache, image_ids, volume_names=None, container_id
             deleted_names = set(deleted_vol_names)
             est_bytes += sum(int(x.get("sizeBytes") or 0) for x in (dk.get("danglingVolumes") or [])
                              if x.get("name") in deleted_names)
-        note = "已通过 statfs 与 Docker API 核验释放量"
-        if est_bytes > 50 * 1024 * 1024 and abs(actual_bytes - est_bytes) / est_bytes > 0.25:
-            note = "实测与预估有差异（可能因镜像共享层或 Btrfs 异步空间回收）"
         if skipped_vols:
             note += f"；{skipped_vols} 个卷因已挂载或不存在而跳过（与你在列表中看到的不一致，可能在此期间被容器重新引用）"
         if skipped_ctn:
@@ -958,6 +976,8 @@ def execute_docker_clean(clean_cache, image_ids, volume_names=None, container_id
             "items": "、".join(names) or "Docker 清理",
             "estimatedByDisk": {disk_label: est_bytes},
             "actualByDisk": {disk_label: actual_bytes},
+            "actualSource": actual_source,
+            "dockerReportedBytes": reclaimed_api,
             "note": note,
         }
         append_history(record)

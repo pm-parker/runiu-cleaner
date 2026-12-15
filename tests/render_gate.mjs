@@ -259,5 +259,63 @@ await heroCase("R5 docker on sys disk, sys warn",
     "M1: 10 GB free / 82% used stays 'ok' (not below the 5 GB threshold)");
 }
 
+// ---- 9. M3: a big writable layer is a size hint, not a fault
+// `warn` (SizeRw >= 2 GB) used to REPLACE the status tag with a red "写入异常",
+// so a healthy downloader container read as broken. Status must stay; the hint
+// is a separate amber tag with an explanatory tooltip.
+{
+  const a = { ...audit, docker: { ...audit.docker,
+    containers: [{ name: "rc_big_writer", writableBytes: 2.5 * GB, logBytes: 0, logRotated: true, status: "运行中", warn: true, advice: "..." }],
+    warnContainersCount: 1 } };
+  const { text, errs, sandbox: sb } = await renderWith(a);
+  check(errs.length === 0, "M3: no runtime error", errs.join("\n      "));
+  check(!/写入异常/.test(text), "M3: overview never says 写入异常");
+  check(/可写层偏大/.test(text), "M3: overview calls it 可写层偏大 (size hint)");
+  const dv = String(sb.renderDockerView());
+  const row = (dv.match(/openContainerDrawer\(0\)">[\s\S]*?<\/div>\n        <\/div>/) || [""])[0].replace(/<svg[\s\S]*?<\/svg>/g, "");
+  check(/tag green">运行中<\/span>/.test(row), "M3: a warn container still shows its 运行中 status tag", row.slice(0, 300));
+  check(/tag amber"[^>]*>可写层偏大<\/span>/.test(row), "M3: warn is a separate amber tag");
+  check(!/tag red/.test(row), "M3: no red tag on a running container");
+}
+
+// ---- 10. M4: "实测" is reserved for the statfs figure
+// Server used to substitute Docker's self-reported bytes when statfs had not
+// moved yet, and label the result "已通过 statfs 核验". Now it reports which
+// source produced the number; the UI must pass that through.
+{
+  const fl = vm.runInContext("freedLabel", sandbox.__ctx);
+  const m = { "存储空间 2": 1234 * GB };
+  const s = fl({ actualByDisk: m, actualSource: "statfs" });
+  const a = fl({ actualByDisk: m, actualSource: "api" });
+  const n = fl({ actualByDisk: { "存储空间 2": 0 }, actualSource: "none" });
+  check(/^实测释放：/.test(s), "M4: statfs source → 实测释放", s);
+  check(/^Docker 回报释放：/.test(a) && !/实测/.test(a), "M4: api source → Docker 回报, NOT 实测", a);
+  check(!/实测/.test(n) && /未检测到/.test(n), "M4: none source → 未检测到, NOT 实测", n);
+  // legacy history records (pre-1.1.5) have no actualSource: treat as statfs
+  // so old entries still render a number instead of the none-branch.
+  const legacy = fl({ actualByDisk: m });
+  check(/释放：/.test(legacy), "M4: legacy record without actualSource still shows its number", legacy);
+}
+
+// ---- 11. M5/M9: dead controls and phantom promises must not come back
+// Each of these shipped and lied: a sleep-disk toggle the server never read,
+// a dpkg-lock KPI that claimed to lock cleaning (nothing checked it), a 'sys'
+// clean modal for items the backend stopped producing in 1.0.4, and an
+// item drawer that indexed an always-empty list. Literal-source checks.
+{
+  for (const [name, re] of [
+    ["protectSleep toggle", /saveSetting\(\{protectSleep/],
+    ["dpkg lock KPI", /系统升级锁/],
+    ["'更新期间自动锁定清理' promise", /更新期间自动锁定清理/],
+    ["dead /api/clean call", /API_BASE}\}\/api\/clean'/],
+    ["undefined calcSelectedSysByDisk", /calcSelectedSysByDisk/],
+    ["dead openSysItemDrawer", /openSysItemDrawer/],
+    ["pendingModalMode", /pendingModalMode/],
+  ]) {
+    check(!re.test(html), `M5/M9: no ${name}`);
+  }
+  check(/openDockerCleanModal\(\)/.test(html), "M5/M9: the single Docker clean modal is still wired");
+}
+
 console.log(failed ? "\nFAIL" : "\nPASS");
 process.exit(failed ? 1 : 0);
