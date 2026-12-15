@@ -36,7 +36,9 @@ HOST_LABEL="$(fnos-ssh 'hostname' 2>/dev/null)"
 echo "== target: $FNOS_TARGET (${HOST_LABEL:-hostname unknown})" >&2
 if [ "$FNOS_TARGET" != fnos-testbox ]; then
   printf '\n!! PROD NAS (%s): this build will be what the user sees tonight. Type '\''prod'\'' to continue: ' "$FNOS_TARGET" >&2
-  read -r _ans
+  # fd3 instead of stdin: fnos-ssh (ssh) drains stdin even with a
+  # command, eating the piped confirmation. fd3 keeps them separate.
+  read -r -u 3 _ans
   [ "$_ans" = prod ] || { echo "aborted" >&2; exit 1; }
 fi
 
