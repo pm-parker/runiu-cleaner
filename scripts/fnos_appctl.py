@@ -13,7 +13,7 @@ uninstall path (uninstall/task → uninstall/status). Needed because a changed
 Needs the same tunnel + env as deploy-fnos.sh:
   FNOS_HOST / FNOS_PORT / FNOS_PWD (and FNOS_APP for install).
 """
-import importlib.util, json, os, sys, time
+import importlib.util, json, os, subprocess, sys, time
 
 # magpie-fnos/scripts/fnos_rpc.py is a sibling project, not an installed package.
 # Load it by path so type checkers can follow it (same module deploy-fnos.sh uses).
@@ -72,6 +72,24 @@ def _wait_download(c: Client, path: str) -> tuple[str, str]:
     raise RuntimeError(f"download task never finished: {json.dumps(st, ensure_ascii=False)[:400]}")
 
 
+def _stage_on_box(path: str) -> str:
+    """download/task with packageSourceType=file takes a path ON THE NAS.
+    Registering a laptop-relative path silently asks app-center to read a file
+    that does not exist there: the task dies at progress 0.8 with status 3 and
+    an empty data block, which looks exactly like a rejected package (that is
+    how a run-as experiment got misread). So: a path that exists locally is
+    scp'd to the box first and the NAS-side path is returned unchanged.
+    """
+    if not os.path.exists(path):
+        return path          # already a NAS path
+    host = os.environ.get("FNOS_TARGET") or "fnos-heiyu"
+    remote = f"/tmp/{os.path.basename(path)}"
+    r = subprocess.run(["scp", "-q", path, f"{host}:{remote}"], check=False)
+    if r.returncode != 0:
+        raise RuntimeError(f"scp {path} -> {host}:{remote} failed (rc={r.returncode})")
+    return remote
+
+
 def install(path: str) -> int:
     c = Client()
     c.login()
@@ -79,6 +97,7 @@ def install(path: str) -> int:
     if _find(c, APP):
         print(f"    {APP} is already installed — use the upgrade flow (deploy-fnos.sh) or uninstall first")
         return 3
+    path = _stage_on_box(path)
     version, package_type = _wait_download(c, path)
     print(f"    package received: version={version} packageType={package_type}")
 

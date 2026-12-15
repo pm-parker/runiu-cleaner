@@ -70,7 +70,7 @@ ck("V1.0.2" not in html and "'1.0.2'" not in html, "index.html 无旧版本号 1
 
 print("== [B] 审核项2：非 root 运行")
 pv = json.load(open("config/privilege", encoding="utf-8"))
-ck(pv["defaults"]["run-as"] == "package", "privilege run-as = package")
+ck(pv["defaults"]["run-as"] in ("package", "user"), f"privilege run-as = {pv['defaults']['run-as']}（非 root；user = 以打开应用的登录用户运行，见 #29）")
 ck("root" not in json.dumps(pv), "privilege 不含 root")
 ck(pv.get("username") == "runiu-cleaner" and pv.get("groupname") == "runiu-cleaner", "username/groupname = runiu-cleaner")
 jg = pv.get("join-groups", [])
