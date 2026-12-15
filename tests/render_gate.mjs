@@ -439,6 +439,20 @@ await heroCase("R5 docker on sys disk, sys warn",
   check(/\.instrument-hero > div \{ min-width: 0; \}/.test(html), "density: hero grid children can shrink (min-width:0)");
   // one-line desc; the reserved-space lecture stays in the tooltip only
   check(!/防止写满卡死）/.test(html.replace(/title="[^"]*"/g, "")), "density: reserved-space lecture is tooltip-only, not inline");
+  // Sidebar chrome: fnOS already titles the window, so the app must NOT paint
+  // its own brand block (name/logo/host/version) in the sidebar — it duplicated
+  // the native header (user, 2026-12-15). Version+host live in the About drawer.
+  check(!/class="brand"/.test(html) && !/side-host/.test(html), "chrome: sidebar has no self-painted brand block");
+  check(/id="theme-toggle"/.test(html) && !/id="theme-btn"/.test(html), "chrome: theme switch lives in the settings drawer (toggle), not a sidebar icon button");
+  check(/toggleTheme\(force\)/.test(html) && /runiu\.theme/.test(html), "chrome: theme choice persists via localStorage (force arg feeds the drawer switch)");
+  // The shake: a bare .focus() on the off-screen (translateX(100%)) drawer
+  // force-scrolls the iframe shell horizontally; the slide-in then drags it
+  // back. focus must never scroll. Strip comments first — the explanation
+  // comment itself contains the literal .focus() and must not false-positive.
+  const htmlNoComments = html.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+  check(!/\.focus\(\)/.test(htmlNoComments), "shake: no bare .focus() in live code (must be focus({preventScroll:true}))");
+  check(/focus\(\{ preventScroll: true \}\)/.test(html), "shake: drawer/modal focus uses preventScroll");
+  check(/overflow-x: hidden/.test(html), "shake: body clamps horizontal overflow", "iframe pan guard");
 }
 
 console.log(failed ? "\nFAIL" : "\nPASS");
