@@ -1,7 +1,7 @@
 appname               = runiu-cleaner
 version               = 1.1.4
 display_name          = 儒牛清理大师
-desc                  = 儒牛清理大师：面向 fnOS 的安全空间清理与透明账单工具（支持白名单安全清理与实测释放回报）
+desc                  = 儒牛清理大师：Docker 瘦身与存储空间透视。逐个勾选清理 Docker 构建缓存、未用镜像、已停止容器、未用网络与未挂载数据卷；只读查看各盘容量账单与硬件守卫。不清理个人文件与共享目录（fnOS 权限模型不支持第三方包代用户删文件）。
 maintainer            = pm-parker
 maintainer_url        = https://github.com/pm-parker/runiu-cleaner
 distributor           = pm-parker
@@ -12,4 +12,4 @@ os_min_version        = 1.1.0
 desktop_uidir         = ui
 desktop_applaunchname = runiu-cleaner.main
 ctl_stop              = true
-changelog             = V1.1.3: 测不到的不再显示成 0 —— 快照、回收站在无权限时明确标「无法测量」（ext4 卷标「不支持快照」）；Docker 无权限时说明是本应用未加入 docker 组而非 Docker 故障，不再把用户支去重启 Docker。 | V1.1.2: 修复页面一直停在「正在读取本机真实存储数据」的问题（1.1.1 的脚本语法错误）；未挂载的 Docker 数据卷改为逐个勾选，确认框列出的就是实际删除的卷。 | V1.1.1: ext4 存储池（单盘/非 Btrfs）也给出「无法按目录细分」的明确说明，不再显示空白卡片。
+changelog             = V1.1.4: Docker 瘦身新增「已停止容器」与「未用网络」两类清理项（逐个勾选、默认不选；执行时重新核对，已重新运行的容器会被跳过）。定位诚实化：说明本应用不清理个人文件与共享目录，这是 fnOS 权限模型决定的。首页明确提示 Docker 所在盘与系统盘不同时清理不会释放系统盘。 | V1.1.3: 测不到的不再显示成 0 —— 快照、回收站在无权限时明确标「无法测量」（ext4 卷标「不支持快照」）；Docker 无权限时说明是本应用未加入 docker 组而非 Docker 故障，不再把用户支去重启 Docker。 | V1.1.2: 修复页面一直停在「正在读取本机真实存储数据」的问题（1.1.1 的脚本语法错误）；未挂载的 Docker 数据卷改为逐个勾选，确认框列出的就是实际删除的卷。 | V1.1.1: ext4 存储池（单盘/非 Btrfs）也给出「无法按目录细分」的明确说明，不再显示空白卡片。

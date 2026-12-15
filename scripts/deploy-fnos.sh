@@ -20,11 +20,20 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PKG="${1:-$ROOT/dist/runiu-cleaner.fpk}"
-export FNOS_TARGET="${FNOS_TARGET:-fnos-testbox}"
+# Target MUST be named. Defaulting to the test box made a prod deploy silently
+# land on the test box once: the script printed "deploy finished" with the new
+# version, and only reading server.py on the real NAS showed it was still the
+# old one. Refuse to guess.
+if [ -z "${FNOS_TARGET:-}" ]; then
+  echo "FNOS_TARGET is not set. Use fnos-testbox (default for all testing) or fnos-heiyu (prod NAS)." >&2
+  exit 2
+fi
 case "$FNOS_TARGET" in
   fnos-testbox) PASS_FILE="${FNOS_PASS_FILE:-$HOME/.config/fnos/testbox.passwd}" ;;
   *)            PASS_FILE="${FNOS_PASS_FILE:-$HOME/.config/fnos/admin.passwd}" ;;
 esac
+HOST_LABEL="$(fnos-ssh 'hostname' 2>/dev/null)"
+echo "== target: $FNOS_TARGET (${HOST_LABEL:-hostname unknown})" >&2
 if [ "$FNOS_TARGET" != fnos-testbox ]; then
   printf '\n!! PROD NAS (%s): this build will be what the user sees tonight. Type '\''prod'\'' to continue: ' "$FNOS_TARGET" >&2
   read -r _ans

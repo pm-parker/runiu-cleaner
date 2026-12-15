@@ -53,7 +53,9 @@ const sandbox = {
   window: {}, location: { pathname: "/app/runiu-cleaner/" },   // gateway prefix, like prod
   navigator: { userAgent: "node" }, localStorage: { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; }, removeItem: (k) => { delete store[k]; } },
   setTimeout, clearTimeout, setInterval, clearTimeout, requestAnimationFrame: (f) => f(),
-  DOMParser: class { parseFromString(s) { const b = makeEl("body"); b.innerHTML = s; return { body: b }; } },
+  // DOMParser stub: real parseFromString returns a Document whose .body has
+  // .childNodes. Callers spread those into replaceChildren(), so expose it.
+  DOMParser: class { parseFromString(s) { const b = makeEl("body"); b.innerHTML = s; b.childNodes = b.children; return { body: b }; } },
   fetch: async (url, init) => {
     sandbox.__fetches.push({ url, init });
     if (url.includes("/api/audit")) return { ok: true, status: 200, json: async () => audit, headers: { get: () => "application/json" } };
@@ -64,6 +66,7 @@ const sandbox = {
 };
 sandbox.window = sandbox; sandbox.self = sandbox; sandbox.globalThis = sandbox;
 vm.createContext(sandbox);
+sandbox.__ctx = sandbox;
 
 let failed = false;
 const check = (ok, label, extra = "") => { console.log(`${ok ? "  ✓" : "  ✗"} ${label}${extra ? `\n      ${extra}` : ""}`); if (!ok) failed = true; };
@@ -145,6 +148,7 @@ const renderWith = async (payload) => {
   const s = { ...sandbox, __fetches: [], __errors: [] };
   s.fetch = (url) => ({ ok: true, status: 200, json: async () => (url.includes("/api/audit") ? payload : {}), headers: { get: () => "application/json" } });
   vm.createContext(s);
+  s.__ctx = s;
   vm.runInContext(src, s, { filename: "index.html<script>" });
   await s.loadAudit(false);
   await new Promise((r) => setTimeout(r, 30));
@@ -204,6 +208,55 @@ if (!meas) {
   } catch (e) {
     check(false, "measurable audit render runs", `${e.name}: ${e.message}`);
   }
+}
+
+// ---- 8. R5 + M1: the hero must not promise relief it cannot deliver
+// Gauge = system disk; the only deletable thing = Docker, which on fnOS lives
+// on a data disk. And every on-screen verdict must derive from one level.
+const GB = 1024 ** 3;
+const mkSys = (totalGB, availGB) => ({ totalBytes: totalGB * GB, availBytes: availGB * GB, usedBytes: (totalGB - availGB) * GB, reservedBytes: 0, breakdown: [] });
+const mkDocker = (disk, safeBytes) => ({ available: true, disk, cacheBytes: safeBytes, unusedImagesTotalBytes: 0, danglingVolumes: [], unusedImages: [], containers: [], stoppedContainers: [], unusedNetworks: [] });
+let lastLevel = "?";
+const heroCase = async (label, sd, dk, expect, forbid = []) => {
+  const a = { ...audit, systemDisk: sd, docker: dk, volumes: [], settings: { warnRemainGB: 5 } };
+  try {
+    const { text, errs, sandbox: sb } = await renderWith(a);
+    check(errs.length === 0, `${label}: no runtime error`, errs.join("\n      "));
+    const headline = (text.match(/系统盘已用\s*(.*?)\s*系统盘可用/) || ["", text.slice(0, 160)])[1].trim();
+    check(expect.every((re) => re.test(text)), `${label}: headline says what it should`, headline);
+    for (const re of forbid) check(!re.test(text), `${label}: does NOT say ${re}`);
+    // M1: the ring colour must be the single level's colour. Top-level const/
+    // function declarations in a vm context are not properties of the global,
+    // so read them by evaluating an expression in that context.
+    lastLevel = vm.runInContext("sysDiskLevel", sb.__ctx)(sd, 5);
+    const levelRgb = vm.runInContext("LEVEL_RGB", sb.__ctx);
+    const ringColor = (String(sb.renderCleanView()).match(/gauge-fill[^>]*stroke="(#[0-9A-Fa-f]{6})"/) || ["", ""])[1];
+    check(ringColor === levelRgb[lastLevel], `${label}: ring colour = LEVEL_RGB[${lastLevel}]`, `ring=${ringColor}`);
+  } catch (e) {
+    check(false, `${label}: render runs`, `${e.name}: ${e.message}`);
+  }
+};
+await heroCase("R5 docker on data disk, sys critical",
+  mkSys(60, 1.5), mkDocker("存储空间 2", 20 * GB),
+  [/系统盘空间紧张/, /清理 Docker 不会释放系统盘/], [/可安全释放约/]);
+await heroCase("R5 docker on data disk, sys ok",
+  mkSys(60, 25), mkDocker("存储空间 2", 20 * GB),
+  [/Docker 可安全释放约 20\.0 GB/, /在存储空间 2/], [/系统盘空间紧张|系统盘空间偏低/]);
+await heroCase("R5 docker on sys disk, sys warn",
+  mkSys(60, 4), mkDocker("系统盘", 20 * GB),
+  [/Docker 可安全释放约 20\.0 GB/], [/不释放系统盘|不会释放系统盘/]);
+// M1: the case that produced four answers on one screen. The reviewer's repro
+// was a 20 GB disk at 82% used = 3.6 GB free: below warnRemainGB (5) but not
+// >=85%, so the old headline said ok while the old banner said 空间告急.
+{
+  const sd = mkSys(20, 3.6);
+  const pct = Math.round(sd.usedBytes / sd.totalBytes * 100);
+  await heroCase(`M1 3.6 GB free / ${pct}% used (was: headline ok, banner red)`, sd, mkDocker("系统盘", 0), [/.*/]);
+  check(lastLevel === "warn", `M1: 3.6 GB free / ${pct}% used is a single 'warn'`, `got '${lastLevel}'`);
+  // and a genuinely comfortable disk stays ok — the fix must not cry wolf
+  const okSd = mkSys(55.5, 10);
+  check(vm.runInContext("sysDiskLevel", sandbox.__ctx)(okSd, 5) === "ok",
+    "M1: 10 GB free / 82% used stays 'ok' (not below the 5 GB threshold)");
 }
 
 console.log(failed ? "\nFAIL" : "\nPASS");

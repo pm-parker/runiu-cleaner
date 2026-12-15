@@ -534,25 +534,42 @@ function snapshotKpi(vol) {
   return vol.snapshotBytes < 1048576 ? '不足 1 MB' : fmtBytes(vol.snapshotBytes);
 }
 
+// One answer for "how worried should the user be about the system disk".
+// Before 1.1.4 the headline looked at pct>=85, the ring at pct>=75/85, the
+// sidebar badge at pct>=85 OR avail<warn, the banner at avail<warn only — so
+// a 10 GB / 82% disk produced four different verdicts on one screen.
+// Both axes matter: a 2 TB disk at 90% still has 200 GB free (not an emergency),
+// and a 60 GB disk at 70% has 18 GB free (fine) but at 5 GB free is critical.
+// Available-space wins ties because it is what actually breaks the system.
+function sysDiskLevel(sd, warnGB) {
+  const availGB = sd.availBytes / (1024 ** 3);
+  const pct = sd.totalBytes ? (sd.usedBytes / sd.totalBytes) * 100 : 0;
+  if (availGB < warnGB * 0.4 || pct >= 95) return 'critical';
+  if (availGB < warnGB || pct >= 85) return 'warn';
+  return 'ok';
+}
+const LEVEL_COLOR = { critical: 'var(--fn-red)', warn: 'var(--fn-amber)', ok: 'var(--fn-blue)' };
+const LEVEL_RGB = { critical: '#EF4444', warn: '#F59E0B', ok: '#2B7AFB' };
+
 function renderSidebar() {
   const a = state.audit;
   const sd = a.systemDisk;
   const warnGB = (a.settings && a.settings.warnRemainGB) || 5;
   const pct = sd.totalBytes ? Math.round((sd.usedBytes / sd.totalBytes) * 100) : 0;
-  const availGB = sd.availBytes / (1024 ** 3);
+  const level = sysDiskLevel(sd, warnGB);
   const dkAvail = a.docker.available ? (a.docker.cacheBytes + a.docker.unusedImagesTotalBytes) : 0;
 
   document.getElementById('side-host').textContent = `${a.hostname} · V${a.version}`;
   document.getElementById('side-sys-pct').textContent = `${pct}%`;
   const bar = document.getElementById('side-sys-bar');
   bar.style.width = `${pct}%`;
-  bar.style.background = (availGB < warnGB || pct >= 85) ? 'var(--fn-red)' : (pct >= 75 ? 'var(--fn-amber)' : 'var(--fn-blue)');
+  bar.style.background = LEVEL_COLOR[level];
   document.getElementById('side-sys-sub').textContent = `可用 ${fmtBytes(sd.availBytes)} / ${fmtBytes(sd.totalBytes)}`;
 
   const navs = [
-    { id: 'clean', label: '空间总览', badge: `${pct}%`, cls: pct >= 85 ? 'red' : (availGB < warnGB ? 'amber' : ''),
+    { id: 'clean', label: '空间总览', badge: `${pct}%`, cls: level === 'critical' ? 'red' : (level === 'warn' ? 'amber' : ''),
       icon: '<svg class="ic" viewBox="0 0 24 24"><path d="M12 22c5.523 0 10-4.477 10-10S17.523 2 12 2 2 6.477 2 12s4.477 10 10 10z"/><path d="m9 12 2 2 4-4"/></svg>' },
-    { id: 'analyze', label: '空间透视', badge: `${pct}%`, cls: pct >= 85 ? 'red' : '',
+    { id: 'analyze', label: '空间透视', badge: `${pct}%`, cls: level === 'critical' ? 'red' : (level === 'warn' ? 'amber' : ''),
       icon: '<svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="5" rx="1.5"/><rect x="13" y="10" width="8" height="11" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/></svg>' },
     { id: 'docker', label: 'Docker 瘦身', badge: dockerBadge(a.docker, dkAvail), cls: 'warn',
       icon: '<svg class="ic" viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>' },
@@ -571,10 +588,13 @@ function renderSidebar() {
   const banner = document.getElementById('global-banner');
   if (a.guards.raidResync) {
     banner.innerHTML = `<div class="banner amber"><div><strong>存储阵列正在重建校验中</strong> — 全站清理操作已自动锁定，完成后恢复。</div><span class="tag amber">禁写保护</span></div>`;
-  } else if (a.guards.dpkgLocked) {
-    banner.innerHTML = `<div class="banner amber"><div><strong>系统正在更新或安装应用</strong> — 已暂停安装包缓存清理。</div><span class="tag amber">更新锁</span></div>`;
-  } else if (availGB < warnGB) {
-    banner.innerHTML = `<div class="banner red"><div><strong>系统盘仅剩 ${fmtBytes(sd.availBytes)}</strong> — 写满可能导致网页无法登录或应用异常，建议立即清理。</div><span class="tag red">空间告急</span></div>`;
+  } else if (level !== 'ok') {
+    const why = level === 'critical' ? '空间告急' : '空间偏低';
+    const advice = level === 'critical' ? '写满可能导致网页无法登录或应用异常' : '建议提前处理';
+    // Markup string is parsed inertly via DOMParser and adopted; the only
+    // interpolated string (dk.disk) is esc()-escaped, the rest are numbers.
+    const bannerHtml = `<div class="banner ${level === 'critical' ? 'red' : 'amber'}"><div><strong>系统盘仅剩 ${fmtBytes(sd.availBytes)}（已用 ${pct}%）</strong> — ${advice}。本应用只能清理 Docker 对象${a.docker.available && a.docker.disk && a.docker.disk !== '系统盘' ? `，而 Docker 在「${esc(a.docker.disk)}」，清理不会释放系统盘` : ''}；系统盘建议卸载不用的应用或迁出个人文件。</div><span class="tag ${level === 'critical' ? 'red' : 'amber'}">${why}</span></div>`;
+    banner.replaceChildren(...new DOMParser().parseFromString(`<body>${bannerHtml}</body>`, 'text/html').body.childNodes);
   } else {
     banner.innerHTML = '';
   }
@@ -586,10 +606,17 @@ function renderCleanView() {
   const pct = sd.totalBytes ? Math.round((sd.usedBytes / sd.totalBytes) * 100) : 0;
   const circ = 2 * Math.PI * 66;
   const offset = circ * (1 - pct / 100);
-  const ringColor = pct >= 85 ? '#EF4444' : (pct >= 75 ? '#F59E0B' : '#2B7AFB');
+  const warnGB = (a.settings && a.settings.warnRemainGB) || 5;
+  const level = sysDiskLevel(sd, warnGB);
+  const ringColor = LEVEL_RGB[level];
 
   const dk = a.docker;
   const dkSafe = dk.available ? (dk.cacheBytes + dk.unusedImagesTotalBytes) : 0;
+  // R5: the gauge is the SYSTEM disk, but the only thing this app can delete
+  // lives where Docker lives — on fnOS that is usually a /volN data disk.
+  // When they differ, a red system-disk gauge next to a "clean Docker" CTA
+  // promises a relief the click cannot deliver. Say so in the headline.
+  const dockerOnSys = dk.available && (!dk.disk || dk.disk === '系统盘');
   const splitPills = dk.available && dkSafe > 0 ? `<span class="tag blue">${esc(dk.disk)} · Docker 可释放 ${fmtBytes(dkSafe)}</span>` : '';
   const volSummary = a.volumes.map(v => `${v.name} (${fmtBytes(v.totalBytes)})`).join(' · ');
   const dkTotal = dkSafe;
@@ -597,6 +624,21 @@ function renderCleanView() {
   const ghosts = a.ghostFiles || { available: false, items: [] };
   const ghostList = ghosts.items || [];
   const ghostBytes = ghostList.reduce((s, g) => s + g.sizeBytes, 0);
+
+  // Headline priority: a red gauge whose cause we cannot fix must not be
+  // softened by a green Docker number on another disk.
+  let headline, headlineKind = 'ok';
+  if (level === 'critical') {
+    headlineKind = 'critical';
+    headline = `系统盘空间紧张${dockerOnSys ? '' : ' — 清理 Docker 不会释放系统盘'}`;
+  } else if (dk.available && dkSafe > 0) {
+    headline = `Docker 可安全释放约 ${fmtBytes(dkSafe)}${dockerOnSys ? '' : `（在${esc(dk.disk)}，不释放系统盘）`}`;
+  } else if (level === 'warn') {
+    headlineKind = 'warn';
+    headline = '系统盘空间偏低';
+  } else {
+    headline = '系统盘状态正常';
+  }
 
   return `
     <div class="page-head">
@@ -620,18 +662,18 @@ function renderCleanView() {
           </div>
         </div>
         <div>
-          <div class="hero-headline">${dk.available && dkSafe > 0 ? `Docker 可安全释放约 ${fmtBytes(dkSafe)}` : (pct >= 85 ? '系统盘空间紧张' : '系统盘状态正常')}</div>
+          <div class="hero-headline" style="${headlineKind === 'critical' ? 'color:var(--fn-red);' : headlineKind === 'warn' ? 'color:var(--fn-amber);' : ''}">${headline}</div>
           <div class="hero-desc">系统盘可用 ${fmtBytes(sd.availBytes)}（另有 ${fmtBytes(sd.reservedBytes)} 系统预留空间防止写满卡死）· 系统级缓存与日志由 fnOS 自行管理</div>
           <div class="hero-pills">${heroPills(dk, splitPills)}</div>
           <div class="scan-console">
             <span class="scan-path">$ ${state.busy ? esc(state.busyLabel) : `最近扫描：${esc(a.scannedAt)} · 耗时 ${(a.elapsedMs / 1000).toFixed(2)}s`}</span>
-            <span style="color:#64748B;">白名单保护</span>
+            <span style="color:#64748B;">只删 Docker 对象</span>
           </div>
         </div>
         <div class="hero-cta">
-          <button class="btn primary lg" onclick="switchNav('docker')" ${a.guards.raidResync ? 'disabled' : ''}>
+          <button class="btn primary lg" onclick="switchNav('docker')" ${a.guards.raidResync || !dk.available ? 'disabled' : ''}>
             <svg class="ic" viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
-            ${a.guards.raidResync ? '阵列重建中' : '前往 Docker 瘦身'}
+            ${a.guards.raidResync ? '阵列重建中' : (dk.available ? (dockerOnSys ? '前往 Docker 瘦身' : `去清理 ${esc(dk.disk)} 上的 Docker`) : 'Docker 不可用')}
           </button>
           <button class="btn" onclick="triggerScan()" ${state.busy ? 'disabled' : ''}>
             <svg class="ic ${state.busy ? 'spin' : ''}" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
@@ -833,7 +875,7 @@ function renderDockerView() {
     <div class="page-head">
       <div>
         <div class="page-title">Docker 瘦身</div>
-        <div class="page-sub">存储位置：${esc(dk.disk)} (${esc(dk.rootDir)}) · 全程走 Docker API；在用数据卷与已停容器绝不触碰</div>
+        <div class="page-sub">存储位置：${esc(dk.disk)} (${esc(dk.rootDir)}) · 全程走 Docker API；在用数据卷与运行中容器绝不触碰，已停止容器与未用网络需逐个勾选</div>
       </div>
       <button class="btn primary" onclick="openCleanModal('docker')" ${disabled ? 'disabled' : ''}${selVolN > 0 ? ' style="border-color:var(--fn-red);box-shadow:0 0 0 3px rgba(239,68,68,.18);"' : ''}>
         ${btnLabel}
@@ -1190,7 +1232,7 @@ function openAboutDrawer() {
     <div class="kv"><span class="kv-k">作者</span><span class="kv-v">pm-parker</span></div>
     <div class="kv"><span class="kv-k">开源仓库</span><span class="kv-v"><a href="${repoUrl}" target="_blank" rel="noopener noreferrer" style="color:var(--fn-blue); text-decoration:none;">pm-parker/runiu-cleaner ↗</a></span></div>
     <div class="kv"><span class="kv-k">运行架构</span><span class="kv-v">原生 FPK · Unix Socket 网关</span></div>
-    <div class="tip-box">面向 NAS 的安全空间清理与透明账单工具。零独立端口暴露、仅管理员可见、严格白名单安全清理。</div>
+    <div class="tip-box"><strong>做什么：</strong>Docker 瘦身（构建缓存 / 未用镜像 / 已停止容器 / 未用网络，逐个勾选）+ 存储空间只读透视（容量账单、分目录大小、硬件守卫）。<br/><strong>不做什么：</strong>不清理个人文件与共享目录 —— fnOS 的「可访问文件」授权是用户级的，第三方包以独立包用户运行，无法代用户删文件；这是平台权限模型，不是未实现。</div>
     <div style="margin-top:16px;">
       <a href="${repoUrl}" target="_blank" rel="noopener noreferrer" class="btn primary" style="width:100%; text-decoration:none;">访问 GitHub 项目主页</a>
     </div>
