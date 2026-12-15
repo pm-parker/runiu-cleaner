@@ -30,6 +30,18 @@ server_version = (re.search(r'^APP_VERSION\s*=\s*"([^"]+)"', _read("app/server.p
 ck(m["appname"] == "runiu-cleaner", f"appname = {m['appname']}")
 ck(m["desktop_applaunchname"] == "runiu-cleaner.main", f"desktop_applaunchname = {m['desktop_applaunchname']}")
 ck(m["display_name"] == "儒牛清理大师", f"display_name = {m['display_name']}")
+# Store-listing completeness: every third-party app on the box ships these; a
+# package without them reads as a hobbyist build in the app center.
+ck(bool(m.get("distributor")) and bool(m.get("distributor_url")),
+   f"distributor = {m.get('distributor', '(缺)')} · {m.get('distributor_url', '(缺 url)')}")
+# Icons must be the brand mark, not the fnpack placeholder (placeholder
+# circles are ~1.2KB; scripts/make_icons.py writes 256x256 ≥2KB).
+for _icon in ("ICON.PNG", "ICON_256.PNG"):      # cwd is fpk/ (chdir'd at top)
+    try:
+        _isz = os.path.getsize(_icon)
+    except OSError:
+        _isz = 0
+    ck(_isz >= 2048, f"{_icon} = {_isz}B（品牌图标，非占位图）")
 # Version must agree across the three places it is written: manifest (what
 # app-center installs), server.py APP_VERSION (what /api/health reports) and
 # the UI fallback (what 关于 shows before the first audit). A hard-coded
