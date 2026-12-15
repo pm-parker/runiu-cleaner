@@ -95,7 +95,7 @@ def install(path: str) -> int:
     c.login()
     print(f"    login ok (admin={c.admin})")
     if _find(c, APP):
-        print(f"    {APP} is already installed — use the upgrade flow (deploy-fnos.sh) or uninstall first")
+        print(f"    {APP} is already installed — upgrade via scripts/deploy-fnos.sh (update flow), or uninstall first")
         return 3
     path = _stage_on_box(path)
     version, package_type = _wait_download(c, path)
@@ -204,5 +204,13 @@ if __name__ == "__main__":
     argv = [a for a in sys.argv[1:] if not a.startswith("--")]
     cmd = argv[0] if argv else ""
     arg = argv[1] if len(argv) > 1 else ""
+    # An unknown verb must fail LOUDLY. It used to fall through to `return 2`
+    # with nothing printed, which reads as success in a pipeline: `upgrade`
+    # (never a verb here) "succeeded" for a whole deploy and left the old
+    # build on the box while the run reported 1.1.4 running.
+    if cmd not in ("install", "uninstall", "installed"):
+        print(f"unknown verb {cmd!r}; use: install <fpk> | uninstall <app> [--keep-data] | installed", file=sys.stderr)
+        print("to upgrade an installed app use scripts/deploy-fnos.sh (update flow, inherits volumes)", file=sys.stderr)
+        sys.exit(64)
     sys.exit({"install": lambda: install(arg), "uninstall": lambda: uninstall(arg),
-              "installed": installed}.get(cmd, lambda: 2)())
+              "installed": installed}[cmd]())

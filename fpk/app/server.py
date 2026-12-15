@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any, Optional
 from urllib.parse import quote, urlparse
 
-APP_VERSION = "1.1.3"
+APP_VERSION = "1.1.4"
 APP_MODE = "full"
 
 SOCKET_PATH = os.environ.get("CLEANER_SOCKET", "/tmp/runiu-cleaner.sock")
@@ -407,6 +407,11 @@ def collect_docker():
 
     used_image_ids = set()
     containers = []
+    # Stopped containers (exited / created / dead / paused) are NOT garbage by
+    # definition — a `created` container may be a pulled-but-not-yet-started
+    # service (seen on prod: octop, 2.6 GB, state=created). They are listed
+    # with state + exit time so the user can judge, and are never pre-selected.
+    stopped_containers = []
     writable_total = 0
     for c in containers_raw:
         cid = c.get("Id", "")
@@ -417,7 +422,18 @@ def collect_docker():
             used_image_ids.add(img_id)
         rw = int(c.get("SizeRw") or 0)
         writable_total += rw
-        state_s = "运行中" if c.get("State") == "running" else "已停止"
+        state = c.get("State", "")
+        state_s = "运行中" if state == "running" else "已停止"
+        if state in ("exited", "created", "dead", "paused"):
+            stopped_containers.append({
+                "id": cid,
+                "name": cname,
+                "image": (c.get("Image") or "").split("@")[-1],
+                "state": state,
+                "status": c.get("Status") or state_s,        # e.g. "Exited (0) 6 weeks ago"
+                "sizeBytes": int(c.get("SizeRootFs") or 0),
+                "writableBytes": rw,
+            })
 
         log_bytes = 0
         log_rotated = False
@@ -497,6 +513,29 @@ def collect_docker():
     dangling_vols.sort(key=lambda x: x["sizeBytes"], reverse=True)
     dangling_vol_bytes = sum(x["sizeBytes"] for x in dangling_vols)
 
+    # Networks with zero attached containers. Built-in and vendor networks are
+    # never offered: bridge/host/none/trim-default are Docker's and fnOS's own.
+    # Compose leftovers (`<project>_default`, containers=0) are the real waste.
+    # Networks carry no size in the API, so the UI shows a count, not bytes.
+    BUILTIN_NETS = {"bridge", "host", "none", "trim-default"}
+    unused_networks = []
+    for n in docker_get("/networks", timeout=5) or []:
+        name = n.get("Name") or ""
+        if name in BUILTIN_NETS:
+            continue
+        attached = len(n.get("Containers") or {})
+        if attached > 0:
+            continue
+        labels = n.get("Labels") or {}
+        unused_networks.append({
+            "id": n.get("Id", ""),
+            "name": name,
+            "driver": n.get("Driver") or "",
+            "compose": "com.docker.compose.network" in labels,
+            "created": _volume_created_days(n.get("Created") or ""),
+        })
+    unused_networks.sort(key=lambda x: (not x["compose"], x["name"]))
+
     total_docker_bytes = images_total + writable_total + bc_bytes + vols_bytes
     return {
         "available": True,
@@ -518,6 +557,10 @@ def collect_docker():
         "danglingVolumes": dangling_vols,
         "danglingVolumesCount": len(dangling_vols),
         "danglingVolumesBytes": dangling_vol_bytes,
+        "stoppedContainers": stopped_containers,
+        "stoppedContainersCount": len(stopped_containers),
+        "unusedNetworks": unused_networks,
+        "unusedNetworksCount": len(unused_networks),
     }
 
 def _volume_created_days(created_at: str) -> int:
@@ -763,9 +806,11 @@ def get_audit(force=False):
         return _audit_cache
 
 
-def execute_docker_clean(clean_cache, image_ids, volume_names=None):
+def execute_docker_clean(clean_cache, image_ids, volume_names=None, container_ids=None, network_ids=None):
     volume_names = [v for v in (volume_names or []) if isinstance(v, str) and v]
-    if not clean_cache and not image_ids and not volume_names:
+    container_ids = [c for c in (container_ids or []) if isinstance(c, str) and c]
+    network_ids = [n for n in (network_ids or []) if isinstance(n, str) and n]
+    if not clean_cache and not image_ids and not volume_names and not container_ids and not network_ids:
         return 400, {"error": "未选择任何 Docker 清理项"}
 
     with _write_lock:
@@ -784,6 +829,9 @@ def execute_docker_clean(clean_cache, image_ids, volume_names=None):
         names = []
         reclaimed_api = 0
         deleted_imgs = 0
+        # Containers: SizeRootFs is shared with the image, so it is NOT what the
+        # removal frees; only the writable layer is. Estimate from the audit's
+        # writableBytes of what actually gets removed (filled in below).
 
         if clean_cache:
             est_bytes += int(dk.get("cacheBytes") or 0)
@@ -836,6 +884,51 @@ def execute_docker_clean(clean_cache, image_ids, volume_names=None):
             if pruned_vols > 0:
                 names.append(f"未挂载数据卷 ×{pruned_vols}")
 
+        removed_ctn = 0
+        skipped_ctn = 0
+        removed_ctn_ids = []
+        if container_ids:
+            # Same intersection rule as volumes. Additionally a container that
+            # is RUNNING now is skipped outright — the user saw it stopped; if
+            # something restarted it in between, deleting it is not what they agreed to.
+            _, ctn_now = docker_request("GET", "/containers/json?all=1", timeout=10)
+            stopped_now = {c.get("Id"): c for c in ((ctn_now or []) if isinstance(ctn_now, list) else [])
+                           if c.get("State") in ("exited", "created", "dead", "paused")}
+            for cid in container_ids:
+                if cid not in stopped_now:
+                    skipped_ctn += 1
+                    continue
+                # v=1 removes anonymous volumes created WITH the container. We
+                # pass no v: a stopped container's anonymous volume may be the
+                # only copy of its data; it surfaces as a dangling volume on the
+                # next scan, where the user decides explicitly.
+                code, _ = docker_request("DELETE", f"/containers/{quote(cid, safe='')}", timeout=15)
+                if code in (200, 204):
+                    removed_ctn += 1
+                    removed_ctn_ids.append(cid)
+            if removed_ctn > 0:
+                names.append(f"已停止容器 ×{removed_ctn}")
+                # Only the writable layer is freed; SizeRootFs belongs to the image.
+                seen_ctn = {c["id"]: c for c in (dk.get("stoppedContainers") or [])}
+                est_bytes += sum(int(seen_ctn[c].get("writableBytes") or 0) for c in removed_ctn_ids if c in seen_ctn)
+
+        removed_nets = 0
+        skipped_nets = 0
+        if network_ids:
+            BUILTIN_NETS = {"bridge", "host", "none", "trim-default"}
+            _, nets_now = docker_request("GET", "/networks", timeout=5)
+            unused_now = {n.get("Id"): n for n in ((nets_now or []) if isinstance(nets_now, list) else [])
+                          if not (n.get("Containers") or {}) and (n.get("Name") or "") not in BUILTIN_NETS}
+            for nid in network_ids:
+                if nid not in unused_now:
+                    skipped_nets += 1
+                    continue
+                code, _ = docker_request("DELETE", f"/networks/{quote(nid, safe='')}", timeout=10)
+                if code in (200, 204):
+                    removed_nets += 1
+            if removed_nets > 0:
+                names.append(f"未用网络 ×{removed_nets}")
+
         os.sync()
         time.sleep(2)
         after_avail = snapshot_avail_bytes(guards["localVolsMeta"])
@@ -854,6 +947,10 @@ def execute_docker_clean(clean_cache, image_ids, volume_names=None):
             note = "实测与预估有差异（可能因镜像共享层或 Btrfs 异步空间回收）"
         if skipped_vols:
             note += f"；{skipped_vols} 个卷因已挂载或不存在而跳过（与你在列表中看到的不一致，可能在此期间被容器重新引用）"
+        if skipped_ctn:
+            note += f"；{skipped_ctn} 个容器因已重新运行或不存在而跳过"
+        if skipped_nets:
+            note += f"；{skipped_nets} 个网络因已有容器接入而跳过"
 
         record = {
             "time": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -954,7 +1051,9 @@ class CleanerHandler(BaseHTTPRequestHandler):
             self._send_json(200, get_audit(force=True))
         elif path == "/api/clean-docker":
             code, res = execute_docker_clean(bool(body.get("cleanCache")), body.get("imageIds") or [],
-                                             body.get("volumeNames") or [])
+                                             body.get("volumeNames") or [],
+                                             body.get("containerIds") or [],
+                                             body.get("networkIds") or [])
             self._send_json(code, res)
         elif path == "/api/settings":
             cur = load_settings()
