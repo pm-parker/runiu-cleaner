@@ -33,7 +33,12 @@ const makeEl = (tag) => ({
   tag, innerHTML: "", textContent: "", className: "", style: {}, children: [], dataset: {},
   classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
   setAttribute() {}, getAttribute() { return null; }, removeAttribute() {},
-  appendChild(c) { this.children.push(c); return c; }, replaceChildren(...cs) { this.children = cs; },
+  appendChild(c) { this.children.push(c); return c; },
+  // replaceChildren keeps innerHTML in sync so the innerText getter (and
+  // the "loading screen gone" check) still see what was rendered — real
+  // DOM derives innerText from children; the stub derives it from innerHTML.
+  replaceChildren(...cs) { this.children = cs; this.innerHTML = cs.map((c) => c.outerHTML ?? String(c)).join(""); },
+  get outerHTML() { return `<${this.tag}>${this.innerHTML}</${this.tag}>`; },
   querySelector() { return null; }, querySelectorAll() { return []; },
   addEventListener() {}, removeEventListener() {}, focus() {}, blur() {}, click() {},
   get innerText() { return this.innerHTML.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(); },
@@ -55,7 +60,25 @@ const sandbox = {
   setTimeout, clearTimeout, setInterval, clearTimeout, requestAnimationFrame: (f) => f(),
   // DOMParser stub: real parseFromString returns a Document whose .body has
   // .childNodes. Callers spread those into replaceChildren(), so expose it.
-  DOMParser: class { parseFromString(s) { const b = makeEl("body"); b.innerHTML = s; b.childNodes = b.children; return { body: b }; } },
+  // DOMParser stub: real parseFromString parses the markup into element
+  // children; callers spread body.childNodes into replaceChildren(). The stub
+  // wraps top-level elements via a tiny tag-splitting parser so outerHTML /
+  // innerText keep working downstream.
+  DOMParser: class {
+    parseFromString(s) {
+      const b = makeEl("body");
+      b.innerHTML = s;
+      const inner = s.replace(/^<body>/, "").replace(/<\/body>$/, "");
+      const parts = inner.match(/<[a-zA-Z][\s\S]*$/) ? inner.split(/(?=<[a-zA-Z][^>]*(?:\/>)|(?=<[a-zA-Z]))/) : [inner];
+      b.children = parts.filter(Boolean).map((frag) => {
+        const el = makeEl((frag.match(/^<([a-zA-Z]+)/) || [, "div"])[1]);
+        el.innerHTML = frag;
+        return el;
+      });
+      b.childNodes = b.children;
+      return { body: b };
+    }
+  },
   fetch: async (url, init) => {
     sandbox.__fetches.push({ url, init });
     if (url.includes("/api/audit")) return { ok: true, status: 200, json: async () => audit, headers: { get: () => "application/json" } };
@@ -487,6 +510,64 @@ await heroCase("R5 docker on sys disk, sys warn",
   // 关键劝导位必须说人话（结果/动作），抽查固定短语
   check(/请在系统「文件管理 → 回收站」中查看/.test(stripped), "voice: trash guidance names the user action");
   check(/卸载后重新安装一次（安装时选择允许访问 Docker）|重新安装并允许访问 Docker/.test(stripped), "voice: docker noperm gives one concrete action");
+}
+
+// ============ 15. 隔离区 / 垃圾文件两页 ============
+// 1.2.0 新增两页。红线：垃圾文件逐个勾选、无全选开关；未授权时诚实降级不
+// 准渲染成「没有垃圾」；删除永远走隔离区 API（先可恢复，再彻底删）。
+{
+  console.log("\n-- 15. trash & junk views --");
+  // `let state` 在 vm context 里不是 sandbox 的自有属性，必须经 runInContext 读写
+  const getState = () => vm.runInContext("state", sandbox.__ctx);
+  const setState = (patch) => vm.runInContext("Object.assign(state, " + JSON.stringify(patch) + ")", sandbox.__ctx);
+  // 垃圾页（未授权态）：说去哪授权，不说「没有垃圾」
+  try {
+    const saved = getState().junk;
+    setState({ junk: { available: false, items: [], roots: [], byKind: {}, totalBytes: 0 } });
+    const v = String(sandbox.renderJunkView());
+    check(/还没有授权目录|授权应用访问/.test(v), "junk (unauthorized): honest guidance, not an empty-positive");
+    check(!/没有发现垃圾文件/.test(v), "junk (unauthorized): never renders as「没有发现垃圾文件」");
+    setState({ junk: saved });
+  } catch (e) {
+    check(false, "renderJunkView() runs (unauthorized)", `${e.name}: ${e.message}`);
+  }
+  // 垃圾页（有数据）：逐个勾选、语义路径、用户语言类别标签
+  try {
+    const saved = getState().junk;
+    const payload = { available: true, roots: [{ path: "/vol1/x", source: "user", semanticPath: "我的文件" }],
+      items: [
+        { path: "/vol1/x/.DS_Store", name: ".DS_Store", kind: "macos", sizeBytes: 4096, root: "/vol1/x", displayPath: "我的文件/.DS_Store" },
+        { path: "/vol1/x/照片/Thumbs.db", name: "Thumbs.db", kind: "windows", sizeBytes: 8192, root: "/vol1/x", displayPath: "我的文件/照片/Thumbs.db" },
+      ],
+      totalBytes: 12288, truncated: false, scannedFiles: 42,
+      byKind: { macos: { count: 1, bytes: 4096 }, windows: { count: 1, bytes: 8192 } } };
+    setState({ junk: payload });
+    const view = String(sandbox.renderJunkView());
+    check((view.match(/toggleJunkSel\(/g) || []).length === 2, "junk (data): each item is an individual checkbox (2 items)");
+    check(!/全选/.test(view), "junk (data): no master-select switch");
+    check(view.includes("我的文件/.DS_Store"), "junk (data): shows the semantic display path");
+    check(/Windows 系统残留|macOS 系统残留/.test(view), "junk (data): kind labels are user language");
+    setState({ junk: saved });
+  } catch (e) {
+    check(false, "junk view with data renders", `${e.name}: ${e.message}`);
+  }
+  // 隔离区页：空态 + 条目态
+  try {
+    const saved = getState().trash;
+    setState({ trash: { entries: [], totalBytes: 0 } });
+    const empty = String(sandbox.renderTrashView());
+    check(/隔离区是空的/.test(empty), "trash (empty): says empty, no fake numbers");
+    setState({ trash: { entries: [{ id: "abcd1234abcd", origPath: "/vol1/x/.DS_Store", deletedAt: "2026-12-15 12:00:00", sizeBytes: 4096, fromScan: true }], totalBytes: 4096 } });
+    const full = String(sandbox.renderTrashView());
+    check(/恢复/.test(full) && /彻底删除/.test(full), "trash (entries): restore + purge actions exist");
+    check(/保留 30 天后自动彻底删除|永不自动删除/.test(full), "trash (entries): states the retention rule");
+    setState({ trash: saved });
+  } catch (e) {
+    check(false, "trash view renders", `${e.name}: ${e.message}`);
+  }
+  // 后端契约：垃圾删除走隔离区 API，永远先可恢复
+  check(/api\/junk\/trash/.test(src), "gate: junk deletion goes through the trash API (never direct delete)");
+  check(/api\/trash\/restore/.test(src), "gate: trash restore endpoint is wired");
 }
 
 console.log(failed ? "\nFAIL" : "\nPASS");

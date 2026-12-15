@@ -33,7 +33,12 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any, Optional
 from urllib.parse import quote, urlparse
 
-APP_VERSION = "1.1.9"
+import fnos_api
+import guard
+import junkscan
+import trash as trash_mod
+
+APP_VERSION = "1.2.0"
 APP_MODE = "full"
 
 SOCKET_PATH = os.environ.get("CLEANER_SOCKET", "/tmp/runiu-cleaner.sock")
@@ -46,6 +51,7 @@ GATEWAY_GROUP = os.environ.get("CLEANER_GATEWAY_GROUP", "www-data")
 DEFAULT_SETTINGS = {
     "warnRemainGB": 5,
     "protectSleep": True,
+    "trashRetentionDays": 30,
 }
 
 _audit_lock = threading.Lock()
@@ -815,6 +821,22 @@ def get_audit(force=False):
         return cache
 
 
+# 垃圾文件扫描结果缓存（同 audit TTL）
+_junk_lock = threading.Lock()
+_junk_cache = None
+_junk_cache_ts = 0.0
+
+
+def get_junk(force=False):
+    global _junk_cache, _junk_cache_ts
+    with _junk_lock:
+        if force or _junk_cache is None or (time.time() - _junk_cache_ts) > AUDIT_TTL_SEC:
+            _junk_cache = junkscan.scan()
+            _junk_cache_ts = time.time()
+        _junk_cache["ageSec"] = int(time.time() - _junk_cache_ts)
+        return _junk_cache
+
+
 def execute_docker_clean(clean_cache, image_ids, volume_names=None, container_ids=None, network_ids=None):
     volume_names = [v for v in (volume_names or []) if isinstance(v, str) and v]
     container_ids = [c for c in (container_ids or []) if isinstance(c, str) and c]
@@ -1056,6 +1078,11 @@ class CleanerHandler(BaseHTTPRequestHandler):
             self._send_json(200, get_audit(force=False))
         elif path == "/api/history":
             self._send_json(200, {"history": load_history()})
+        elif path == "/api/junk":
+            self._send_json(200, get_junk())
+        elif path == "/api/trash":
+            entries = trash_mod.list_entries()
+            self._send_json(200, {"entries": entries, "totalBytes": trash_mod.total_bytes()})
         elif path == "/api/settings":
             self._send_json(200, {"settings": load_settings()})
         elif path in ("/", "/index.html"):
@@ -1070,7 +1097,9 @@ class CleanerHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self._norm_path()
-        if path in ("/api/scan", "/api/clean-docker", "/api/settings"):
+        if path in ("/api/scan", "/api/clean-docker", "/api/settings",
+                    "/api/trash/add", "/api/trash/restore", "/api/trash/purge",
+                    "/api/junk/scan", "/api/junk/trash"):
             if not self._is_admin():
                 self._send_json(403, {"error": "仅管理员可执行此操作"})
                 return
@@ -1091,12 +1120,64 @@ class CleanerHandler(BaseHTTPRequestHandler):
                                              body.get("containerIds") or [],
                                              body.get("networkIds") or [])
             self._send_json(code, res)
+        elif path == "/api/trash/add":
+            p = body.get("path") or ""
+            try:
+                meta = trash_mod.trash_file(p, from_scan=bool(body.get("fromScan")))
+                append_history({"ts": time.time(), "kind": "trash_add",
+                                "summary": "移入隔离区：" + p,
+                                "bytes": meta.get("sizeBytes", 0), "source": "trash"})
+                self._send_json(200, {"ok": True, "entry": meta})
+            except (trash_mod.TrashError, guard.GuardError) as e:
+                self._send_json(400, {"error": str(e)})
+        elif path == "/api/trash/restore":
+            try:
+                meta = trash_mod.restore_entry(str(body.get("id") or ""))
+                append_history({"ts": time.time(), "kind": "trash_restore",
+                                "summary": "从隔离区恢复：" + meta.get("origPath", ""),
+                                "bytes": meta.get("sizeBytes", 0), "source": "trash"})
+                self._send_json(200, {"ok": True, "entry": meta})
+            except (trash_mod.TrashError, guard.GuardError) as e:
+                self._send_json(400, {"error": str(e)})
+        elif path == "/api/trash/purge":
+            ids = body.get("ids")
+            if not isinstance(ids, list) or not ids:
+                self._send_json(400, {"error": "缺少 ids 列表"})
+                return
+            freed = 0
+            done, failed = [], []
+            entries = {e["id"]: e for e in trash_mod.list_entries()}
+            for i in ids[:500]:
+                try:
+                    freed += int(entries.get(str(i), {}).get("sizeBytes", 0) or 0)
+                    trash_mod.purge_entry(str(i))
+                    done.append(str(i))
+                except (trash_mod.TrashError, guard.GuardError) as e:
+                    failed.append({"id": str(i), "error": str(e)})
+            if done:
+                append_history({"ts": time.time(), "kind": "trash_purge",
+                                "summary": "彻底删除 %d 个隔离条目" % len(done),
+                                "bytes": freed, "source": "trash"})
+            self._send_json(200, {"ok": True, "purged": done, "failed": failed, "freedBytes": freed})
+        elif path == "/api/junk/scan":
+            self._send_json(200, get_junk(force=True))
+        elif path == "/api/junk/trash":
+            # 把勾选的垃圾文件移入隔离区（守卫：必须位于授权目录下且文件名命中垃圾规则）
+            paths = body.get("paths")
+            if not isinstance(paths, list) or not paths:
+                self._send_json(400, {"error": "缺少 paths 列表"})
+                return
+            results = junkscan.trash_paths(paths[:200])
+            code = 200 if not results["failed"] else 207
+            self._send_json(code, results)
         elif path == "/api/settings":
             cur = load_settings()
             if body.get("warnRemainGB") in (3, 5, 10):
                 cur["warnRemainGB"] = int(body["warnRemainGB"])
             if isinstance(body.get("protectSleep"), bool):
                 cur["protectSleep"] = body["protectSleep"]
+            if isinstance(body.get("trashRetentionDays"), int) and body["trashRetentionDays"] in (7, 30, 90, 0):
+                cur["trashRetentionDays"] = int(body["trashRetentionDays"])  # 0 = 永不自动清理
             save_json_file("settings.json", cur)
             self._send_json(200, {"ok": True, "settings": cur})
         else:
@@ -1136,6 +1217,11 @@ def _rotate_log_if_large():
 
 
 def main():
+    # 写入边界守卫：非 root + 数据目录必须在数据卷上（12-12 事故教训）。失败拒绝启动。
+    if not guard.enforce(DATA_DIR):
+        sys.stderr.write("guard: 写入边界校验未通过，拒绝启动\n")
+        raise SystemExit(1)
+
     os.makedirs(DATA_DIR, exist_ok=True)
     os.makedirs(os.path.dirname(SOCKET_PATH) or ".", exist_ok=True)
     _rotate_log_if_large()
@@ -1159,6 +1245,21 @@ def main():
 
     signal.signal(signal.SIGTERM, handle_sig)
     signal.signal(signal.SIGINT, handle_sig)
+
+    def daily_maintenance():
+        """每 6 小时跑一次：按保留天数清理隔离区过期条目。垃圾定时扫描由 UI 打开时触发（省电优先）。"""
+        while True:
+            time.sleep(6 * 3600)
+            try:
+                days = load_settings().get("trashRetentionDays", 30)
+                if days:
+                    n = trash_mod.purge_expired(days)
+                    if n:
+                        sys.stderr.write("maintenance: purged %d expired trash entries (%dd)\n" % (n, days))
+            except Exception as e:
+                sys.stderr.write("maintenance error: %s\n" % e)
+
+    threading.Thread(target=daily_maintenance, daemon=True).start()
 
     sys.stderr.write(f"runiu-cleaner {APP_VERSION} ({APP_MODE}) listening on {SOCKET_PATH} as uid={os.getuid()}\n")
     sys.stderr.flush()

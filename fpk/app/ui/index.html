@@ -394,7 +394,13 @@ let state = {
   // a `created` container may be a pulled-but-not-started service, and a
   // compose network may belong to a project the user intends to `up` again.
   selDockerContainers: {},
-  selDockerNetworks: {}
+  selDockerNetworks: {},
+  // 隔离区 / 垃圾文件两页的数据与选择状态。垃圾文件逐个勾选，绝不默认全选
+  // （同名规则同 R4：唯一的不可逆删除项永远逐个勾）。
+  trash: null,
+  junk: null,
+  junkBusy: false,
+  selJunk: {}
 };
 
 // M6: a timestamp nobody compares to now is not a staleness signal. The
@@ -474,7 +480,6 @@ async function loadAudit(forceScan = false) {
 }
 
 function triggerScan() { if (!state.busy) loadAudit(true); }
-function switchNav(n) { state.nav = n; render(); }
 function setAnalyzeDisk(dk) { state.analyzeDisk = dk; render(); }
 function setAnalyzeView(v) { state.analyzeView = v; render(); }
 function toggleTheme(force) {
@@ -609,7 +614,11 @@ function renderSidebar() {
     { id: 'docker', label: 'Docker 瘦身', badge: dockerBadge(a.docker, dkAvail), cls: dockerBadgeCls(a.docker),
       icon: '<svg class="ic" viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>' },
     { id: 'status', label: '存储守卫', badge: a.guards.raidResync ? '重建中' : '正常', cls: a.guards.raidResync ? 'warn' : '',
-      icon: '<svg class="ic" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>' }
+      icon: '<svg class="ic" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>' },
+    { id: 'trash', label: '隔离区', badge: state.trash ? fmtBytes(state.trash.totalBytes || 0) : '',
+      icon: '<svg class="ic" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>' },
+    { id: 'junk', label: '垃圾文件', badge: junkBadge(), cls: junkBadgeCls(),
+      icon: '<svg class="ic" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>' }
   ];
 
   document.getElementById('side-nav').innerHTML = navs.map(n => `
@@ -1038,6 +1047,212 @@ function renderDockerView() {
   `;
 }
 
+// ---- 隔离区（trash）与垃圾文件（junk）两页 ----
+// 数据加载：进页时拉一次；操作后刷新本页数据。失败走 catch 展示原因，
+// 不把「加载失败」画成「空的」。
+async function ensureTrash() {
+  if (state.trash) return;
+  try {
+    const r = await fetch(`${API_BASE}/api/trash`, { cache: 'no-store' });
+    state.trash = await r.json();
+  } catch (e) {
+    state.trash = { error: String(e.message || e) };
+  }
+}
+
+async function ensureJunk() {
+  if (state.junk || state.junkBusy) return;
+  state.junkBusy = true;
+  render();
+  try {
+    const r = await fetch(`${API_BASE}/api/junk`, { cache: 'no-store' });
+    state.junk = await r.json();
+  } catch (e) {
+    state.junk = { available: false, error: String(e.message || e), items: [], roots: [], byKind: {}, totalBytes: 0 };
+  } finally {
+    state.junkBusy = false;
+    render();
+  }
+}
+
+function junkBadge() {
+  const j = state.junk;
+  if (state.junkBusy) return '…';
+  if (!j || j.error) return '';
+  if (!j.available) return '未授权';
+  return j.totalBytes > 0 ? fmtBytes(j.totalBytes) : '';
+}
+function junkBadgeCls() {
+  const j = state.junk;
+  return j && j.available && j.totalBytes > 0 ? 'amber' : '';
+}
+
+function switchNav(n) {
+  state.nav = n;
+  render();
+  if (n === 'trash') ensureTrash().then(render);
+  if (n === 'junk') ensureJunk();
+}
+
+function toggleJunkSel(path) { state.selJunk[path] = !state.selJunk[path]; render(); }
+
+function selectedJunkPaths() {
+  return Object.keys(state.selJunk).filter(p => state.selJunk[p]);
+}
+
+async function trashSelectedJunk() {
+  const paths = selectedJunkPaths();
+  if (!paths.length || state.busy) return;
+  if (!confirm(`把选中的 ${paths.length} 个垃圾文件移入隔离区？\n移入后可在「隔离区」里彻底删除或恢复。`)) return;
+  state.busy = true; state.busyLabel = '正在移入隔离区...'; render();
+  try {
+    const resp = await fetch(`${API_BASE}/api/junk/trash`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'runiu-cleaner' },
+      body: JSON.stringify({ paths })
+    });
+    const j = await resp.json();
+    if (!resp.ok) throw new Error(j.error || `HTTP ${resp.status}`);
+    const moved = (j.moved || []).length, failed = (j.failed || []);
+    if (moved) showToast(`已移入隔离区 ${moved} 个文件`);
+    failed.forEach(f => showToast(`跳过：${f.error}`, 'warn'));
+    state.selJunk = {};
+    state.junk = null; state.trash = null;   // 强制两页都重拉
+    await ensureJunk();
+  } catch (e) {
+    showToast('操作失败：' + e.message, 'warn');
+  } finally {
+    state.busy = false; state.busyLabel = '';
+    render();
+  }
+}
+
+async function restoreTrash(id) {
+  try {
+    const resp = await fetch(`${API_BASE}/api/trash/restore`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'runiu-cleaner' },
+      body: JSON.stringify({ id })
+    });
+    const j = await resp.json();
+    if (!resp.ok) throw new Error(j.error || `HTTP ${resp.status}`);
+    showToast('已恢复到原位置');
+    state.trash = null;
+    await ensureTrash();
+    render();
+  } catch (e) { showToast('恢复失败：' + e.message, 'warn'); }
+}
+
+async function purgeTrash(ids) {
+  if (!ids.length) return;
+  if (!confirm(`彻底删除 ${ids.length} 个隔离条目？此操作不可恢复。`)) return;
+  try {
+    const resp = await fetch(`${API_BASE}/api/trash/purge`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'runiu-cleaner' },
+      body: JSON.stringify({ ids })
+    });
+    const j = await resp.json();
+    if (!resp.ok) throw new Error(j.error || `HTTP ${resp.status}`);
+    showToast(`已彻底删除 ${(j.purged || []).length} 个条目`);
+    (j.failed || []).forEach(f => showToast(`跳过：${f.error}`, 'warn'));
+    state.trash = null;
+    await ensureTrash();
+    render();
+  } catch (e) { showToast('删除失败：' + e.message, 'warn'); }
+}
+
+const JUNK_KIND_LABEL = {
+  windows: 'Windows 系统残留', macos: 'macOS 系统残留', tmp: '临时文件', lock: '编辑器锁文件'
+};
+
+function renderTrashView() {
+  const t = state.trash;
+  const head = `
+    <div class="page-head">
+      <div><div class="page-title">隔离区</div><div class="page-sub">从这里删除的文件先存放在隔离区，确认不再需要后彻底删除；删错了可一键恢复到原位置</div></div>
+      ${t && t.entries && t.entries.length ? `<span class="btn sm" onclick="purgeTrash(${esc(JSON.stringify(t.entries.map(e => e.id))).replace(/"/g, '&quot;')})">清空隔离区</span>` : ''}
+    </div>`;
+  if (!t) return head + `<section class="card"><div class="card-sub">正在读取…</div></section>`;
+  if (t.error) return head + `<section class="card"><div class="card-title" style="color:var(--fn-red)">读取失败</div><div class="card-sub" style="margin-top:6px">${esc(t.error)}</div></section>`;
+  const entries = t.entries || [];
+  if (!entries.length) {
+    return head + `
+      <section class="card">
+        <div class="card-title">隔离区是空的</div>
+        <div class="card-sub">在「垃圾文件」页删除的文件会先到这里；在系统文件管理里删除的文件不经过本隔离区，仍走系统回收站。</div>
+      </section>`;
+  }
+  const rows = entries.map(e => `
+    <div class="clean-row">
+      <div class="clean-row-l">
+        <div class="row-ico"><svg class="ic" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg></div>
+        <div><div class="row-title" title="${esc(e.origPath)}">${esc(e.origPath.split('/').pop() || e.origPath)}</div>
+        <div class="row-sub">原位置 ${esc(e.origPath)} · ${esc(e.deletedAt)} · ${fmtBytes(e.sizeBytes)}</div></div>
+      </div>
+      <div style="display:flex;gap:8px">
+        <span class="btn sm" onclick="restoreTrash('${esc(e.id)}')">恢复</span>
+        <span class="btn sm danger" onclick="purgeTrash(['${esc(e.id)}'])">彻底删除</span>
+      </div>
+    </div>`).join('');
+  return head + `
+    <section class="card">
+      <div class="card-head"><div><div class="card-title">共 ${entries.length} 个条目 · 占用 ${fmtBytes(t.totalBytes || 0)}</div>
+      <div class="card-sub">保留 ${esc(String((state.audit.settings || {}).trashRetentionDays ?? 30))} 天后自动彻底删除（可在设置中调整，0 为永不自动删除）</div></div></div>
+      ${rows}
+    </section>`;
+}
+
+function renderJunkView() {
+  const j = state.junk;
+  const head = `
+    <div class="page-head">
+      <div><div class="page-title">垃圾文件</div><div class="page-sub">扫描已授权目录中的 Windows/macOS 残留与临时文件；只认识得出来的垃圾，绝不碰个人文件</div></div>
+      ${j && j.available ? `<span class="btn sm" onclick="state.junk=null;state.selJunk={};ensureJunk()">重新扫描</span>` : ''}
+    </div>`;
+  if (state.junkBusy && !j) return head + `<section class="card"><div class="card-sub">正在扫描…</div></section>`;
+  if (!j) return head + `<section class="card"><div class="card-sub">正在读取…</div></section>`;
+  if (j.error) return head + `<section class="card"><div class="card-title" style="color:var(--fn-red)">读取失败</div><div class="card-sub" style="margin-top:6px">${esc(j.error)}</div></section>`;
+  if (!j.available) {
+    return head + `
+      <section class="card">
+        <div class="card-title">还没有授权目录</div>
+        <div class="card-sub">在系统「文件管理」中，把要清理的文件夹「授权应用访问」给儒牛清理大师，然后回到本页点「重新扫描」。未授权的目录本应用不会读取。</div>
+        <div class="card-sub" style="margin-top:8px;color:var(--muted)">路径：文件管理 → 右键文件夹 → 授权应用访问</div>
+      </section>`;
+  }
+  const items = j.items || [];
+  if (!items.length) {
+    return head + `
+      <section class="card">
+        <div class="card-title">没有发现垃圾文件</div>
+        <div class="card-sub">已扫描 ${esc(String(j.roots.map(r => r.semanticPath || r.path).join('、')))}（共 ${j.scannedFiles} 个文件）。这里只列出认识得出来的系统残留与临时文件。</div>
+      </section>`;
+  }
+  const sel = selectedJunkPaths();
+  const selBytes = items.filter(i => state.selJunk[i.path]).reduce((s, i) => s + (i.sizeBytes || 0), 0);
+  const byKind = Object.entries(j.byKind || {}).map(([k, v]) => `${JUNK_KIND_LABEL[k] || k} ${v.count} 个 · ${fmtBytes(v.bytes)}`).join('，');
+  const rows = items.map(i => `
+    <div class="clean-row" onclick="toggleJunkSel(${JSON.stringify(i.path).replace(/"/g, '&quot;')})">
+      <div class="clean-row-l">
+        <div class="row-ico ${state.selJunk[i.path] ? 'blue' : ''}">${state.selJunk[i.path]
+          ? '<svg class="ic" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>'
+          : '<svg class="ic" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>'}</div>
+        <div><div class="row-title">${esc(i.name)}</div><div class="row-sub">${esc(i.displayPath)} · ${JUNK_KIND_LABEL[i.kind] || esc(i.kind)}</div></div>
+      </div>
+      <span class="tag">${fmtBytes(i.sizeBytes)}</span>
+    </div>`).join('');
+  return head + `
+    <section class="card">
+      <div class="card-head"><div><div class="card-title">发现 ${items.length} 个垃圾文件 · 共 ${fmtBytes(j.totalBytes)}</div>
+      <div class="card-sub">${esc(byKind)}${j.truncated ? ' · 结果已截断，可再扫一次' : ''}</div></div></div>
+      ${rows}
+    </section>
+    <section class="card" style="position:sticky;bottom:12px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+        <div class="card-sub">已选 ${sel.length} 个 · ${fmtBytes(selBytes)}</div>
+        <span class="btn primary" ${sel.length ? '' : 'disabled'} onclick="trashSelectedJunk()">移入隔离区</span>
+      </div>
+    </section>`;
+}
+
 function renderStatusView() {
   const g = state.audit.guards;
   return `
@@ -1072,10 +1287,15 @@ function renderStatusView() {
 function render() {
   renderSidebar();
   const el = document.getElementById('main-scroll');
-  if (state.nav === 'clean') el.innerHTML = renderCleanView();
-  else if (state.nav === 'analyze') el.innerHTML = renderAnalyzeView();
-  else if (state.nav === 'docker') el.innerHTML = renderDockerView();
-  else el.innerHTML = renderStatusView();
+  // setMain: all page markup goes through DOMParser inert parsing + adoption
+  // (same as the banner) — never raw innerHTML assignment.
+  const setMain = (html) => el.replaceChildren(...new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html').body.childNodes);
+  if (state.nav === 'clean') setMain(renderCleanView());
+  else if (state.nav === 'analyze') setMain(renderAnalyzeView());
+  else if (state.nav === 'docker') setMain(renderDockerView());
+  else if (state.nav === 'trash') setMain(renderTrashView());
+  else if (state.nav === 'junk') setMain(renderJunkView());
+  else setMain(renderStatusView());
 }
 
 // Modals & Clean Execution
@@ -1264,7 +1484,7 @@ async function openHistoryDrawer() {
 }
 
 function openAboutDrawer() {
-  const ver = (state.audit && state.audit.version) || '1.1.9';
+  const ver = (state.audit && state.audit.version) || '1.2.0';
   const host = (state.audit && state.audit.hostname) || '';
   const repoUrl = 'https://github.com/pm-parker/runiu-cleaner';
   openDrawer('关于', `

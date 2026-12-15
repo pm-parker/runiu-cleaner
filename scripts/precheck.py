@@ -38,7 +38,8 @@ ck(m["display_name"] == "儒牛清理大师", f"display_name = {m['display_name'
 _desc = m.get("desc", "")
 for _bad in ("安全空间清理", "白名单安全清理", "空间清理与透明账单"):
     ck(_bad not in _desc, f"desc 不含虚假承诺「{_bad}」")
-ck("Docker" in _desc and "不清理个人文件" in _desc,
+# 1.2.0 起授权模型上线，诚实定位的措辞升级为「不清理未授权目录中的个人文件」
+ck("Docker" in _desc and ("不清理个人文件" in _desc or "不清理未授权目录中的个人文件" in _desc),
    "desc 说明能清 Docker、不能清个人文件（诚实定位）：" + _desc[:80])
 # Store-listing completeness: every third-party app on the box ships these; a
 # package without them reads as a hobbyist build in the app center.
