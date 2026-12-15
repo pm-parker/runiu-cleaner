@@ -345,5 +345,54 @@ await heroCase("R5 docker on sys disk, sys warn",
   check(/class="ic spin"/.test(html), "M2: Docker clean button markup includes a spinner while busy");
 }
 
+// ---- 13. M7/M8 + polish: treemap encodes size, badges tell the truth, etc.
+{
+  // M7: the treemap must be flex-weighted by bytes, not a fixed CSS grid.
+  check(!/grid-template-columns:\s*1\.55fr/.test(html), "M7: fixed 1.55fr treemap grid is gone");
+  check(/\.treemap\s*\{\s*display:\s*flex/.test(html), "M7: treemap is a flex container");
+  check(/flex:\$\{Math\.max\([\w.]+sizeBytes/.test(html), "M7: cell flex weight derives from sizeBytes");
+  const sb2 = await renderWith({ ...audit, systemDisk: { ...audit.systemDisk,
+    breakdown: [
+      { id: "a", name: "小目录", sizeBytes: 1 * GB, color: "#000", grad: "g", tag: "t", path: "p", advice: "x" },
+      { id: "b", name: "大目录", sizeBytes: 30 * GB, color: "#000", grad: "g", tag: "t", path: "p", advice: "x" },
+      { id: "c", name: "中目录", sizeBytes: 10 * GB, color: "#000", grad: "g", tag: "t", path: "p", advice: "x" },
+      { id: "d", name: "微目录", sizeBytes: 100 * 1024 * 1024, color: "#000", grad: "g", tag: "t", path: "p", advice: "x" },
+    ], breakdownPartial: true } });
+  const tmHtml = String(sb2.sandbox.renderAnalyzeView());
+  const bigPos = tmHtml.indexOf("大目录"), smallPos = tmHtml.indexOf("小目录");
+  check(bigPos > -1 && smallPos > -1 && bigPos < smallPos, "M7: 30 GB block is laid out BEFORE the 1 GB block (sorted by size)");
+  check(/flex:32212254720/.test(tmHtml), "M7: 30 GB block's flex weight is its byte count", (tmHtml.match(/flex:\d+/g) || []).join(" "));
+  const pctTitle = (tmHtml.match(/title="大目录[^"]*"/) || [""])[0];
+  check(/30\.0 GB/.test(pctTitle) && /%/.test(pctTitle), "M7: each block's tooltip shows its size and share", pctTitle);
+  // and the onclick index must follow the block, not its old position
+  check(/onclick="openSysBlockDrawer\(1\)"[^>]*title="大目录/.test(tmHtml), "M7: drawer index follows identity after sorting (大目录 is still breakdown[1])");
+
+  // M8: no raw implementation term reaches the user.
+  const ui = html.replace(/\/\/[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, "");
+  const userVisible = ui.replace(/<script>[\s\S]*?<\/script>/, "");
+  const terms = ["statfs", "qgroup", "tmpfs", "du ", "RefCount"];
+  for (const t of terms) check(!userVisible.includes(t), `M8: user-visible markup never says "${t}"`);
+  check((html.match(/<div class="kpi" title=/g) || []).length >= 3, "M8: Docker KPIs carry explanatory tooltips");
+
+  // 🟢 sidebar badge: colour follows the reason, not a hard-coded 'warn'.
+  const dbc = vm.runInContext("dockerBadgeCls", sandbox.__ctx);
+  check(dbc({ available: true }) === "", "🟢 Docker badge: available → neutral");
+  check(dbc({ available: false, reason: "noperm" }) === "red" && dbc({ available: false, reason: "nosock" }) === "red" && dbc(null) === "red", "🟢 Docker badge: unavailable → red (not amber)");
+  check(!/cls: 'warn',\s*$/.test(html.match(/id: 'docker'[^\n]*/)?.[0] || ""), "🟢 Docker sidebar entry no longer hard-codes cls:'warn'");
+
+  // 🟢 ESC + focusable dialogs + themed literal
+  check(/keydown[\s\S]{0,40}Escape/.test(html), "🟢 ESC closes overlays");
+  check(/id="confirm-modal"[^>]*tabindex="-1"/.test(html) && /id="drawer"[^>]*tabindex="-1"/.test(html), "🟢 dialogs are focusable");
+  check(!/color:#64748B/.test(html), "🟢 no hard-coded #64748B text colour (was invisible in dark theme)");
+
+  // 🟢 rescan keeps ticks
+  const prune = vm.runInContext("pruneSelection", sandbox.__ctx);
+  const st = vm.runInContext("state", sandbox.__ctx);
+  st.selDockerVolumes = { keep: true, gone: true }; st.selDockerImages = {};
+  prune({ danglingVolumes: [{ name: "keep" }], unusedImages: [], stoppedContainers: [], unusedNetworks: [] });
+  check(Object.keys(st.selDockerVolumes).join() === "keep", "🟢 rescan drops only the tick whose volume vanished", JSON.stringify(st.selDockerVolumes));
+  st.selDockerVolumes = {};
+}
+
 console.log(failed ? "\nFAIL" : "\nPASS");
 process.exit(failed ? 1 : 0);

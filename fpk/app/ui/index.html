@@ -235,18 +235,23 @@
   .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
   @media (max-width: 860px) { .grid-2, .grid-3 { grid-template-columns: 1fr; } }
 
-  .treemap { display: grid; grid-template-columns: 1.55fr 1fr; grid-template-rows: 130px 110px; gap: 8px; margin: 12px 0 6px; }
-  .tm-right { display: grid; grid-template-rows: 1fr 1fr; gap: 8px; grid-row: span 2; }
-  .tm-sub-row { display: grid; grid-template-columns: 1.1fr 1fr; gap: 8px; }
+  /* M7: treemap = two flex rows whose weights ARE the byte counts, so cell
+     area encodes size. The old fixed grid drew every disk the same shape. */
+  .treemap { display: flex; gap: 8px; margin: 12px 0 6px; height: 250px; }
+  .tm-col { display: flex; flex-direction: column; min-width: 0; }
+  .tm-rest { flex: 1 1 0; }
+  .tm-row { display: flex; flex: 1 1 0; gap: 8px; min-height: 0; margin-bottom: 8px; }
+  .tm-row:last-child { margin-bottom: 0; }
   .tm-cell {
     border-radius: 13px; padding: 14px 16px; color: #fff; cursor: pointer;
     display: flex; flex-direction: column; justify-content: space-between;
     position: relative; overflow: hidden; transition: transform .16s ease, box-shadow .16s ease;
-    border: 1px solid rgba(255,255,255,.18);
+    border: 1px solid rgba(255,255,255,.18); min-width: 0; flex: 1 1 0;
   }
   .tm-cell:hover { transform: translateY(-2px); box-shadow: var(--shadow-md); }
-  .tm-cell-name { font-size: 13.5px; font-weight: 700; line-height: 1.3; }
+  .tm-cell-name { font-size: 13.5px; font-weight: 700; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .tm-cell-size { font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; }
+  .tm-cell-pct { font-size: 11px; opacity: .85; font-variant-numeric: tabular-nums; }
   .tm-cell-tag { position: absolute; top: 10px; right: 10px; font-size: 10.5px; font-weight: 700; background: rgba(0,0,0,.22); padding: 2px 7px; border-radius: 999px; }
 
   .bar-track { height: 8px; border-radius: 999px; background: var(--ring-track); overflow: hidden; flex: 1; }
@@ -358,7 +363,7 @@
     </main>
 
     <div class="overlay" id="overlay" onclick="closeAllOverlays()"></div>
-    <aside class="drawer" id="drawer">
+    <aside class="drawer" id="drawer" role="dialog" aria-modal="true" tabindex="-1">
       <div class="drawer-head">
         <div class="drawer-title" id="drawer-title">详情</div>
         <button class="btn sm" onclick="closeDrawer()">关闭</button>
@@ -366,7 +371,7 @@
       <div class="drawer-body" id="drawer-body"></div>
     </aside>
 
-    <div class="modal" id="confirm-modal" role="dialog" aria-modal="true">
+    <div class="modal" id="confirm-modal" role="dialog" aria-modal="true" tabindex="-1">
       <div class="modal-head" id="modal-head">确认执行清理</div>
       <div class="modal-body" id="modal-body"></div>
       <div class="modal-foot">
@@ -433,6 +438,15 @@ function esc(s) {
   return String(s || '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 }
 
+// Drop selected ids/names that the latest audit no longer lists, keep the rest.
+function pruneSelection(dk) {
+  const keep = (sel, live) => Object.fromEntries(Object.entries(sel).filter(([k, v]) => v && live.has(k)));
+  state.selDockerImages = keep(state.selDockerImages, new Set((dk.unusedImages || []).map(i => i.id)));
+  state.selDockerVolumes = keep(state.selDockerVolumes, new Set((dk.danglingVolumes || []).map(v => v.name)));
+  state.selDockerContainers = keep(state.selDockerContainers, new Set((dk.stoppedContainers || []).map(c => c.id)));
+  state.selDockerNetworks = keep(state.selDockerNetworks, new Set((dk.unusedNetworks || []).map(n => n.id)));
+}
+
 async function loadAudit(forceScan = false) {
   state.busy = true;
   state.busyLabel = '正在扫描...';
@@ -442,12 +456,24 @@ async function loadAudit(forceScan = false) {
       method: forceScan ? 'POST' : 'GET',
       cache: 'no-store'
     });
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    if (!resp.ok) {
+      // The gateway answers 403 with a JSON body that says WHY (not admin /
+      // CSRF header / app not running). Throwing 'HTTP 403' threw the reason
+      // away and left the user with a bare number on a red card.
+      let why = `HTTP ${resp.status}`;
+      try {
+        const j = await resp.json();
+        if (j && (j.error || j.message)) why = String(j.error || j.message);
+      } catch (_) { /* non-JSON body: keep the status line */ }
+      if (resp.status === 403) why += '（需要管理员登录系统后在本应用窗口内打开）';
+      throw new Error(why);
+    }
     state.audit = await resp.json();
-    state.selDockerImages = {};
-    state.selDockerVolumes = {};
-    state.selDockerContainers = {};
-    state.selDockerNetworks = {};
+    // Keep the user's ticks across a rescan; drop only objects that vanished
+    // in the new scan (a volume deleted elsewhere, a container that started).
+    // Clearing all four maps on every load threw away 15 ticks because the
+    // user pressed 「重新扫描」.
+    pruneSelection(state.audit.docker || {});
     if (forceScan) showToast(`扫描完成（耗时 ${(state.audit.elapsedMs / 1000).toFixed(1)}s）`);
   } catch (err) {
     document.getElementById('main-scroll').innerHTML = `<div class="card"><div class="card-title" style="color:var(--fn-red)">读取实机数据失败</div><div class="card-sub" style="margin-top:6px;">${esc(err.message)}</div></div>`;
@@ -527,6 +553,13 @@ function dockerBadge(dk, availBytes) {
   if (dk && dk.reason === 'noperm') return '无权限';
   return '未运行';
 }
+// Sidebar badge colour follows the SAME reason the text does. It used to be a
+// hard-coded 'warn', so a healthy 60 GB of reclaimable cache and a broken
+// socket looked identical — the badge lied even where the text didn't.
+function dockerBadgeCls(dk) {
+  if (!dk || !dk.available) return 'red';
+  return '';
+}
 // Hero pills: keep the disk pills; the fallback must not be a green "all clean"
 // when the only cleanable thing (Docker) could not even be looked at.
 function heroPills(dk, splitPills) {
@@ -582,7 +615,7 @@ function renderSidebar() {
       icon: '<svg class="ic" viewBox="0 0 24 24"><path d="M12 22c5.523 0 10-4.477 10-10S17.523 2 12 2 2 6.477 2 12s4.477 10 10 10z"/><path d="m9 12 2 2 4-4"/></svg>' },
     { id: 'analyze', label: '空间透视', badge: `${pct}%`, cls: level === 'critical' ? 'red' : (level === 'warn' ? 'amber' : ''),
       icon: '<svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="5" rx="1.5"/><rect x="13" y="10" width="8" height="11" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/></svg>' },
-    { id: 'docker', label: 'Docker 瘦身', badge: dockerBadge(a.docker, dkAvail), cls: 'warn',
+    { id: 'docker', label: 'Docker 瘦身', badge: dockerBadge(a.docker, dkAvail), cls: dockerBadgeCls(a.docker),
       icon: '<svg class="ic" viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>' },
     { id: 'status', label: '存储守卫', badge: a.guards.raidResync ? '重建中' : '正常', cls: a.guards.raidResync ? 'warn' : '',
       icon: '<svg class="ic" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>' }
@@ -674,11 +707,11 @@ function renderCleanView() {
         </div>
         <div>
           <div class="hero-headline" style="${headlineKind === 'critical' ? 'color:var(--fn-red);' : headlineKind === 'warn' ? 'color:var(--fn-amber);' : ''}">${headline}</div>
-          <div class="hero-desc">系统盘可用 ${fmtBytes(sd.availBytes)}（另有 ${fmtBytes(sd.reservedBytes)} 系统预留空间防止写满卡死）· 系统级缓存与日志由 fnOS 自行管理</div>
+          <div class="hero-desc" title="系统预留：ext4/btrfs 默认留 5% 给 root，普通用户写不进去，防止日志把盘撑满后系统卡死；这部分不算「可用」">系统盘可用 ${fmtBytes(sd.availBytes)}（另有 ${fmtBytes(sd.reservedBytes)} 系统预留空间防止写满卡死）· 系统级缓存与日志由 fnOS 自行管理</div>
           <div class="hero-pills">${heroPills(dk, splitPills)}</div>
           <div class="scan-console">
             <span class="scan-path">$ ${state.busy ? esc(state.busyLabel) : `最近扫描：${esc(a.scannedAt)} · 耗时 ${(a.elapsedMs / 1000).toFixed(2)}s${dataAgeBadge(a.ageSec)}`}</span>
-            <span style="color:#64748B;">只删 Docker 对象</span>
+            <span style="color:var(--muted);">只删 Docker 对象</span>
           </div>
         </div>
         <div class="hero-cta">
@@ -758,43 +791,30 @@ function renderAnalyzeView() {
 
   if (dk === 'sys') {
     const b = sd.breakdown;
-    const treemap = b.length >= 6 ? `
+    // M7: a treemap whose cell areas do not encode size is a bar chart with
+    // extra steps. The old layout was a fixed CSS grid (1.55fr 1fr / two
+    // rows), so /usr at 14 GB and /usr at 1 GB drew the SAME box. Now: sort by
+    // size, lay out as flex rows whose weights are the byte counts (with a
+    // floor so a tiny block stays legible), two rows, largest spanning the
+    // left column. Index into `b` by identity, not position, so the drawer
+    // opens the right entry whatever the sort order.
+    const totalB = b.reduce((s, x) => s + Math.max(0, x.sizeBytes || 0), 0) || 1;
+    const sorted = b.map((x, i) => ({ x, i })).sort((p, q) => (q.x.sizeBytes || 0) - (p.x.sizeBytes || 0));
+    const cell = (p, big) => `
+        <div class="tm-cell" style="background:${p.x.grad};flex:${Math.max(p.x.sizeBytes || 0, totalB * 0.04)};min-width:0;" onclick="openSysBlockDrawer(${p.i})" title="${esc(p.x.name)}：${fmtBytes(p.x.sizeBytes)}（${((p.x.sizeBytes || 0) / totalB * 100).toFixed(1)}%）">
+          ${big ? `<span class="tm-cell-tag">${esc(p.x.tag)}</span>` : ''}
+          <div class="tm-cell-name" style="${big ? '' : 'font-size:12.5px;'}">${esc(p.x.name)}</div>
+          <div class="tm-cell-size" style="${big ? '' : 'font-size:16px;'}">${fmtBytes(p.x.sizeBytes)}</div>
+          <div class="tm-cell-pct" style="${big ? '' : 'font-size:10.5px;'}">${((p.x.sizeBytes || 0) / totalB * 100).toFixed(1)}%</div>
+        </div>`;
+    const treemap = b.length >= 4 ? `
       <div class="treemap">
-        <div class="tm-cell" style="background:${b[0].grad}" onclick="openSysBlockDrawer(0)">
-          <span class="tm-cell-tag">${esc(b[0].tag)}</span>
-          <div class="tm-cell-name">${esc(b[0].name)}</div>
-          <div class="tm-cell-size">${fmtBytes(b[0].sizeBytes)}</div>
+        <div class="tm-col" style="flex:${Math.max(sorted[0].x.sizeBytes || 0, totalB * 0.04)}">${cell(sorted[0], true)}</div>
+        <div class="tm-col tm-rest">
+          <div class="tm-row">${cell(sorted[1], false)}${cell(sorted[2], false)}</div>
+          <div class="tm-row">${cell(sorted[3], false)}${sorted[4] ? cell(sorted[4], false) : ''}${sorted[5] ? cell(sorted[5], false) : ''}</div>
         </div>
-        <div class="tm-right">
-          <div class="tm-cell" style="background:${b[1].grad}" onclick="openSysBlockDrawer(1)">
-            <span class="tm-cell-tag">${esc(b[1].tag)}</span>
-            <div class="tm-cell-name">${esc(b[1].name)}</div>
-            <div class="tm-cell-size">${fmtBytes(b[1].sizeBytes)}</div>
-          </div>
-          <div class="tm-sub-row">
-            <div class="tm-cell" style="background:${b[2].grad}" onclick="openSysBlockDrawer(2)">
-              <div class="tm-cell-name" style="font-size:12.5px">${esc(b[2].name)}</div>
-              <div class="tm-cell-size" style="font-size:16px">${fmtBytes(b[2].sizeBytes)}</div>
-            </div>
-            <div class="tm-cell" style="background:${b[3].grad}" onclick="openSysBlockDrawer(3)">
-              <div class="tm-cell-name" style="font-size:12.5px">${esc(b[3].name)}</div>
-              <div class="tm-cell-size" style="font-size:16px">${fmtBytes(b[3].sizeBytes)}</div>
-            </div>
-          </div>
-        </div>
-        <div class="tm-sub-row">
-          <div class="tm-cell" style="background:${b[4].grad}" onclick="openSysBlockDrawer(4)">
-            <span class="tm-cell-tag">${esc(b[4].tag)}</span>
-            <div class="tm-cell-name" style="font-size:12.5px">${esc(b[4].name)}</div>
-            <div class="tm-cell-size" style="font-size:16px">${fmtBytes(b[4].sizeBytes)}</div>
-          </div>
-          <div class="tm-cell" style="background:${b[5].grad}" onclick="openSysBlockDrawer(5)">
-            <span class="tm-cell-tag">${esc(b[5].tag)}</span>
-            <div class="tm-cell-name" style="font-size:12.5px">${esc(b[5].name)}</div>
-            <div class="tm-cell-size" style="font-size:16px">${fmtBytes(b[5].sizeBytes)}</div>
-          </div>
-        </div>
-      </div>` : '';
+      </div>` : '<div class="tip-box">分目录数据不完整（非 root 下部分目录不可读）。</div>';
 
     const list = b.map((x, i) => `
       <div class="clean-row" onclick="openSysBlockDrawer(${i})">
@@ -910,9 +930,9 @@ function renderDockerView() {
     </div>
 
     <div class="grid-3" style="margin-bottom:16px;">
-      <div class="kpi"><div class="kpi-k">镜像总占用（${dk.imagesCount} 个）</div><div class="kpi-v">${fmtBytes(dk.imagesTotalBytes)}</div><div class="kpi-s">未使用镜像 ${fmtBytes(dk.unusedImagesTotalBytes)}（${dk.unusedImagesCount} 个）</div></div>
-      <div class="kpi"><div class="kpi-k">构建缓存与悬空层</div><div class="kpi-v" style="color:var(--fn-green)">${fmtBytes(dk.cacheBytes)}</div><div class="kpi-s">共 ${dk.cacheItemsCount} 条缓存记录，可安全清理</div></div>
-      <div class="kpi"><div class="kpi-k">容器内部写入</div><div class="kpi-v" style="color:${dk.warnContainersCount ? 'var(--fn-amber)' : 'var(--ink)'}">${fmtBytes(dk.writableTotalBytes)}</div><div class="kpi-s">${dk.warnContainersCount} 个容器写入超过 2 GB</div></div>
+      <div class="kpi" title="镜像：Docker 镜像的总大小。多个镜像共享底层，这里的总和会比实际占用大"><div class="kpi-k">镜像总占用（${dk.imagesCount} 个）</div><div class="kpi-v">${fmtBytes(dk.imagesTotalBytes)}</div><div class="kpi-s">未使用镜像 ${fmtBytes(dk.unusedImagesTotalBytes)}（${dk.unusedImagesCount} 个）</div></div>
+      <div class="kpi" title="构建缓存：docker build 产生的中间层，下次构建会重建，删了不影响任何容器。悬空层：被新版本顶掉、已无标签的旧镜像层"><div class="kpi-k">构建缓存与悬空层</div><div class="kpi-v" style="color:var(--fn-green)">${fmtBytes(dk.cacheBytes)}</div><div class="kpi-s">共 ${dk.cacheItemsCount} 条缓存记录，可安全清理</div></div>
+      <div class="kpi" title="容器运行后自己写进去的数据（日志、下载、缓存）。容器删了它就没了；超过 2 GB 通常说明这些目录没挂到外部存储空间"><div class="kpi-k">容器内部写入</div><div class="kpi-v" style="color:${dk.warnContainersCount ? 'var(--fn-amber)' : 'var(--ink)'}">${fmtBytes(dk.writableTotalBytes)}</div><div class="kpi-s">${dk.warnContainersCount} 个容器写入超过 2 GB</div></div>
     </div>
 
     <section class="card">
@@ -932,7 +952,7 @@ function renderDockerView() {
 
     <section class="card">
       <div class="card-head">
-        <div><div class="card-title">未挂载的数据卷 <span class="tag ${dk.danglingVolumesCount ? 'amber' : 'green'}">${dk.danglingVolumesCount ? '需确认 · 不可恢复' : '无'}</span></div><div class="card-sub">已删除容器（含 docker compose down）后遗留、没有任何容器（含已停止）引用的数据卷，共 ${dk.danglingVolumesCount} 个 · 删除后数据不可恢复，需逐个勾选，不提供一键全选</div></div>
+        <div title="数据卷：容器存数据的 Docker 对象。「未挂载」= 已没有任何容器（含已停止的）引用它。删了数据就没了，且不进回收站"><div class="card-title">未挂载的数据卷 <span class="tag ${dk.danglingVolumesCount ? 'amber' : 'green'}">${dk.danglingVolumesCount ? '需确认 · 不可恢复' : '无'}</span></div><div class="card-sub">已删除容器（含 docker compose down）后遗留、没有任何容器（含已停止）引用的数据卷，共 ${dk.danglingVolumesCount} 个 · 删除后数据不可恢复，需逐个勾选，不提供一键全选</div></div>
       </div>
       ${dk.danglingVolumes.map(v => `
         <div class="clean-row" onclick="toggleDockerVolSel('${esc(v.name)}')">
@@ -1309,6 +1329,19 @@ function showToast(msg) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
 }
+
+// ESC closes the topmost overlay, and a dialog takes focus when it opens so
+// keyboard users are not stranded on the button behind it.
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  const modal = document.getElementById('confirm-modal');
+  if (modal && modal.classList.contains('open')) { closeModal(); return; }
+  closeAllOverlays();
+});
+const _openDrawer = openDrawer;
+openDrawer = function (title, html) { _openDrawer(title, html); const d = document.getElementById('drawer'); if (d && d.focus) d.focus(); };
+const _openDockerCleanModal = openDockerCleanModal;
+openDockerCleanModal = function () { _openDockerCleanModal(); const m = document.getElementById('confirm-modal'); if (m && m.focus) m.focus(); };
 
 loadAudit(false);
 </script>

@@ -303,7 +303,11 @@ def collect_system_disk(local_vols):
             "id": "other", "name": "其他系统与应用文件", "sizeBytes": other_bytes,
             "color": "#60A5FA", "grad": "linear-gradient(135deg,#60A5FA,#3B82F6)",
             "tag": "只读", "path": "根分区其余系统基础目录",
-            "advice": "系统正常运转所需数据，无需手动干预。",
+            # This is a residual (total minus the measured blocks), so under a
+            # package user it silently absorbs every directory `du` could not
+            # read (/usr, /boot, /var/lib...). Say that; do not present the
+            # number as if it were a measured, understood quantity.
+            "advice": "这是「系统盘已用总量」减去上方已测目录后的差值，其中包含本应用无权读取的目录（非 root）。体积不代表可清理；需要明细请在 SSH 下用 root 运行 du。" ,
             "canOpenFM": False,
         },
         {
