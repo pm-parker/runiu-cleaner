@@ -355,6 +355,11 @@ await heroCase("R5 docker on sys disk, sys warn",
   check(!/grid-template-columns:\s*1\.55fr/.test(html), "M7: fixed 1.55fr treemap grid is gone");
   check(/\.treemap\s*\{\s*display:\s*flex/.test(html), "M7: treemap is a flex container");
   check(/flex:\$\{Math\.max\([\w.]+sizeBytes/.test(html), "M7: cell flex weight derives from sizeBytes");
+  // Ratio math: the rest column and each row carry INLINE byte-sum weights. A
+  // class-level flex:1 on tm-rest once fought a flex:8.6e9 sibling and
+  // collapsed the right half into slivers that spilled out of the card.
+  check(/tm-rest" style="flex:\$\{restSum\}"/.test(html), "M7: rest column flex = remaining bytes (inline)");
+  check(/tm-row" style="flex:\$\{rowSum\(/.test(html), "M7: each row's flex = its byte sum (inline)");
   const sb2 = await renderWith({ ...audit, systemDisk: { ...audit.systemDisk,
     breakdown: [
       { id: "a", name: "小目录", sizeBytes: 1 * GB, color: "#000", grad: "g", tag: "t", path: "p", advice: "x" },
@@ -368,6 +373,27 @@ await heroCase("R5 docker on sys disk, sys warn",
   check(/flex:32212254720/.test(tmHtml), "M7: 30 GB block's flex weight is its byte count", (tmHtml.match(/flex:\d+/g) || []).join(" "));
   const pctTitle = (tmHtml.match(/title="大目录[^"]*"/) || [""])[0];
   check(/30\.0 GB/.test(pctTitle) && /%/.test(pctTitle), "M7: each block's tooltip shows its size and share", pctTitle);
+  // and the weights must actually be proportional. Compute the expectation
+  // exactly the way renderAnalyzeView does (same max/floor ops) — deriving it
+  // by hand drifted three times: the tiny block is 100*1024*1024 not 0.1 GB,
+  // the floor (totalB*0.04 ≈ 1.77 GB) BEATS the 1 GB cell in rowSum, and
+  // .*?  doesn't cross the template literal's newlines.
+  {
+    const parts = [1 * GB, 30 * GB, 10 * GB, 100 * 1024 * 1024];
+    const totalB = parts.reduce((s, x) => s + Math.max(0, x), 0) || 1;
+    const floor = totalB * 0.04;
+    const bigW = Math.max(30 * GB, floor);
+    const restW = totalB - bigW;
+    // flex weights carry decimals (totalB*0.04), so match [\d.]+ not \d+
+    const got = (tmHtml.match(/tm-col" style="flex:([\d.]+)"[\s\S]*?tm-rest" style="flex:([\d.]+)"/) || []).slice(1).map(Number);
+    check(got.length === 2 && Math.abs(got[0] / got[1] - bigW / restW) < 1e-6,
+      "M7: big:rest flex ratio equals the byte ratio", got.join(":") + ` want ${bigW}:${restW}`);
+    const row1W = Math.max(10 * GB, floor) + Math.max(1 * GB, floor);
+    const row2W = Math.max(100 * 1024 * 1024, floor); // only one row-2 cell in this fixture
+    const rowFlex = (tmHtml.match(/tm-row" style="flex:([\d.]+)"/g) || []).map((s) => +s.match(/([\d.]+)/)[1]);
+    check(rowFlex.length === 2 && Math.abs(rowFlex[0] / (rowFlex[0] + rowFlex[1]) - row1W / (row1W + row2W)) < 1e-6,
+      "M7: row1 height share equals its byte share", `${rowFlex.join(":")} want ${row1W}:${row2W}`);
+  }
   // and the onclick index must follow the block, not its old position
   check(/onclick="openSysBlockDrawer\(1\)"[^>]*title="大目录/.test(tmHtml), "M7: drawer index follows identity after sorting (大目录 is still breakdown[1])");
 
