@@ -217,7 +217,7 @@ const GB = 1024 ** 3;
 const mkSys = (totalGB, availGB) => ({ totalBytes: totalGB * GB, availBytes: availGB * GB, usedBytes: (totalGB - availGB) * GB, reservedBytes: 0, breakdown: [] });
 const mkDocker = (disk, safeBytes) => ({ available: true, disk, cacheBytes: safeBytes, unusedImagesTotalBytes: 0, danglingVolumes: [], unusedImages: [], containers: [], stoppedContainers: [], unusedNetworks: [] });
 let lastLevel = "?";
-const heroCase = async (label, sd, dk, expect, forbid = []) => {
+const heroCase = async (label, sd, dk, expect, forbid = [], hlForbid = null) => {
   const a = { ...audit, systemDisk: sd, docker: dk, volumes: [], settings: { warnRemainGB: 5 } };
   try {
     const { text, errs, sandbox: sb } = await renderWith(a);
@@ -225,6 +225,10 @@ const heroCase = async (label, sd, dk, expect, forbid = []) => {
     const headline = (text.match(/系统盘已用\s*(.*?)\s*系统盘可用/) || ["", text.slice(0, 160)])[1].trim();
     check(expect.every((re) => re.test(text)), `${label}: headline says what it should`, headline);
     for (const re of forbid) check(!re.test(text), `${label}: does NOT say ${re}`);
+    // Page-scoped forbid cannot police the headline: cards legitimately repeat
+    // phrases like 可释放约. hlForbid targets the headline string itself —
+    // e.g. a critical disk's headline must not promise relief Docker cannot give.
+    if (hlForbid) check(!hlForbid.test(headline), `${label}: headline does NOT say ${hlForbid}`, headline);
     // M1: the ring colour must be the single level's colour. Top-level const/
     // function declarations in a vm context are not properties of the global,
     // so read them by evaluating an expression in that context.
@@ -238,13 +242,13 @@ const heroCase = async (label, sd, dk, expect, forbid = []) => {
 };
 await heroCase("R5 docker on data disk, sys critical",
   mkSys(60, 1.5), mkDocker("存储空间 2", 20 * GB),
-  [/系统盘空间紧张/, /清理 Docker 不会释放系统盘/], [/可安全释放约/]);
+  [/系统盘空间紧张/, /清理 Docker 不会释放系统盘/], [], /可释放约/);
 await heroCase("R5 docker on data disk, sys ok",
   mkSys(60, 25), mkDocker("存储空间 2", 20 * GB),
-  [/Docker 可安全释放约 20\.0 GB/, /在存储空间 2/], [/系统盘空间紧张|系统盘空间偏低/]);
+  [/Docker 可释放约 20\.0 GB/, /在存储空间 2/], [/系统盘空间紧张|系统盘空间偏低/]);
 await heroCase("R5 docker on sys disk, sys warn",
   mkSys(60, 4), mkDocker("系统盘", 20 * GB),
-  [/Docker 可安全释放约 20\.0 GB/], [/不释放系统盘|不会释放系统盘/]);
+  [/Docker 可释放约 20\.0 GB/], [/不释放系统盘|不会释放系统盘/]);
 // M1: the case that produced four answers on one screen. The reviewer's repro
 // was a 20 GB disk at 82% used = 3.6 GB free: below warnRemainGB (5) but not
 // >=85%, so the old headline said ok while the old banner said 空间告急.
@@ -392,6 +396,23 @@ await heroCase("R5 docker on sys disk, sys warn",
   prune({ danglingVolumes: [{ name: "keep" }], unusedImages: [], stoppedContainers: [], unusedNetworks: [] });
   check(Object.keys(st.selDockerVolumes).join() === "keep", "🟢 rescan drops only the tick whose volume vanished", JSON.stringify(st.selDockerVolumes));
   st.selDockerVolumes = {};
+}
+
+// ---- 14. density pass: hero must stay scannable, CTA must stay inside its box
+{
+  // The dark terminal strip (looked like an error console, wrapped its right
+  // label onto two lines) is a plain muted meta line now.
+  check(!/scan-console/.test(html), "density: dark scan-console strip is gone");
+  check(!/只删 Docker 对象/.test(html), "density: no duplicate 只删 Docker 对象 hint (moved into desc tooltip)");
+  check(/class="hero-meta"/.test(html), "density: scan status is a muted meta line");
+  // CTA: no lg sizing, short label, and grid children allowed to shrink — the
+  // long unbreakable label used to spill outside the button on a 1024px window.
+  check(!/btn primary lg/.test(html) && !/\.btn\.lg/.test(html), "density: no lg button variant");
+  check(/'去清理 Docker'/.test(html), "density: CTA label is the short 去清理 Docker");
+  check(!/上的 Docker/.test(html.replace(/title="[^"]*"/g, "")), "density: CTA label never names the disk (disk lives in headline suffix + tooltip)");
+  check(/\.instrument-hero > div \{ min-width: 0; \}/.test(html), "density: hero grid children can shrink (min-width:0)");
+  // one-line desc; the reserved-space lecture stays in the tooltip only
+  check(!/防止写满卡死）/.test(html.replace(/title="[^"]*"/g, "")), "density: reserved-space lecture is tooltip-only, not inline");
 }
 
 console.log(failed ? "\nFAIL" : "\nPASS");

@@ -174,16 +174,19 @@
   .gauge-big { font-size: 28px; font-weight: 800; color: var(--ink); font-variant-numeric: tabular-nums; line-height: 1.1; }
   .gauge-label { font-size: 11.5px; color: var(--muted); font-weight: 600; margin-top: 3px; }
 
-  .hero-headline { font-size: 19px; font-weight: 800; color: var(--ink); }
-  .hero-desc { font-size: 13px; color: var(--muted); margin-top: 4px; }
-  .hero-pills { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 11px; }
-  .scan-console {
-    margin-top: 12px; background: var(--terminal-bg); color: var(--terminal-ink);
-    border-radius: 10px; padding: 9px 13px; font-family: ui-monospace, monospace;
-    font-size: 11.5px; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  /* Grid items default to min-width:auto, so a long unbreakable child in the
+     1fr column (the terminal line, the pills) refused to shrink and squeezed
+     the auto column until the nowrap CTA label spilled outside its button. */
+  .instrument-hero > div { min-width: 0; }
+  .hero-headline { font-size: 17px; font-weight: 800; color: var(--ink); line-height: 1.35; }
+  .hero-headline-sub { font-size: 13px; font-weight: 600; color: var(--muted); }
+  .hero-desc { font-size: 12.5px; color: var(--muted); margin-top: 3px; }
+  .hero-pills { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 9px; }
+  .hero-meta {
+    margin-top: 10px; font-size: 11.5px; color: var(--muted);
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   }
-  .scan-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .hero-cta { display: flex; flex-direction: column; gap: 8px; min-width: 156px; }
+  .hero-cta { display: flex; flex-direction: column; gap: 7px; min-width: 124px; }
 
   .btn {
     border: 1px solid var(--line); background: var(--surface-solid); color: var(--ink);
@@ -193,9 +196,8 @@
   }
   .btn:hover:not(:disabled) { border-color: var(--fn-blue-border); color: var(--fn-blue); }
   .btn:disabled { opacity: .45; cursor: not-allowed; }
-  .btn.primary { background: linear-gradient(135deg, #3583FF, #1A65E5); border-color: transparent; color: #fff; box-shadow: 0 6px 18px rgba(43, 122, 251, .28); }
+  .btn.primary { background: linear-gradient(135deg, #3583FF, #1A65E5); border-color: transparent; color: #fff; box-shadow: 0 2px 8px rgba(43, 122, 251, .22); }
   .btn.primary:hover:not(:disabled) { filter: brightness(1.06); color: #fff; }
-  .btn.lg { padding: 11px 18px; font-size: 13.5px; border-radius: 12px; }
   .btn.sm { padding: 4px 10px; font-size: 12px; border-radius: 8px; }
   .btn.soft { background: var(--fn-blue-soft); border-color: var(--fn-blue-border); color: var(--fn-blue); }
 
@@ -676,7 +678,10 @@ function renderCleanView() {
     headlineKind = 'critical';
     headline = `系统盘空间紧张${dockerOnSys ? '' : ' — 清理 Docker 不会释放系统盘'}`;
   } else if (dk.available && dkSafe > 0) {
-    headline = `Docker 可安全释放约 ${fmtBytes(dkSafe)}${dockerOnSys ? '' : `（在${esc(dk.disk)}，不释放系统盘）`}`;
+    // The disk the bytes live on is context, not the news — keep it on the
+    // same line as a muted suffix instead of a parenthetical that wraps the
+    // headline to two lines.
+    headline = `Docker 可释放约 ${fmtBytes(dkSafe)}${dockerOnSys ? '' : `<span class="hero-headline-sub"> · 在${esc(dk.disk)}</span>`}`;
   } else if (level === 'warn') {
     headlineKind = 'warn';
     headline = '系统盘空间偏低';
@@ -707,17 +712,16 @@ function renderCleanView() {
         </div>
         <div>
           <div class="hero-headline" style="${headlineKind === 'critical' ? 'color:var(--fn-red);' : headlineKind === 'warn' ? 'color:var(--fn-amber);' : ''}">${headline}</div>
-          <div class="hero-desc" title="系统预留：ext4/btrfs 默认留 5% 给 root，普通用户写不进去，防止日志把盘撑满后系统卡死；这部分不算「可用」">系统盘可用 ${fmtBytes(sd.availBytes)}（另有 ${fmtBytes(sd.reservedBytes)} 系统预留空间防止写满卡死）· 系统级缓存与日志由 fnOS 自行管理</div>
+          <div class="hero-desc" title="系统预留：ext4/btrfs 默认留 5% 给 root，普通用户写不进去，防止日志把盘撑满后系统卡死；这部分不算「可用」。本应用只清理 Docker 对象，系统级缓存与日志由系统自行管理。">系统盘可用 ${fmtBytes(sd.availBytes)} · 另有 ${fmtBytes(sd.reservedBytes)} 系统预留</div>
           <div class="hero-pills">${heroPills(dk, splitPills)}</div>
-          <div class="scan-console">
-            <span class="scan-path">$ ${state.busy ? esc(state.busyLabel) : `最近扫描：${esc(a.scannedAt)} · 耗时 ${(a.elapsedMs / 1000).toFixed(2)}s${dataAgeBadge(a.ageSec)}`}</span>
-            <span style="color:var(--muted);">只删 Docker 对象</span>
+          <div class="hero-meta">
+            <span>${state.busy ? esc(state.busyLabel) : `最近扫描 ${esc(a.scannedAt)} · 耗时 ${(a.elapsedMs / 1000).toFixed(2)}s`}${dataAgeBadge(a.ageSec)}</span>
           </div>
         </div>
         <div class="hero-cta">
-          <button class="btn primary lg" onclick="switchNav('docker')" ${a.guards.raidResync || !dk.available ? 'disabled' : ''}>
+          <button class="btn primary" onclick="switchNav('docker')" title="${dk.available && !dockerOnSys ? `Docker 位于${esc(dk.disk)}，清理它不会释放系统盘` : '前往 Docker 瘦身'}" ${a.guards.raidResync || !dk.available ? 'disabled' : ''}>
             <svg class="ic" viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
-            ${a.guards.raidResync ? '阵列重建中' : (dk.available ? (dockerOnSys ? '前往 Docker 瘦身' : `去清理 ${esc(dk.disk)} 上的 Docker`) : 'Docker 不可用')}
+            ${a.guards.raidResync ? '阵列重建中' : (dk.available ? '去清理 Docker' : 'Docker 不可用')}
           </button>
           <button class="btn" onclick="triggerScan()" ${state.busy ? 'disabled' : ''}>
             <svg class="ic ${state.busy ? 'spin' : ''}" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
@@ -1266,7 +1270,7 @@ async function openHistoryDrawer() {
 }
 
 function openAboutDrawer() {
-  const ver = (state.audit && state.audit.version) || '1.1.5';
+  const ver = (state.audit && state.audit.version) || '1.1.6';
   const repoUrl = 'https://github.com/pm-parker/runiu-cleaner';
   openDrawer('关于', `
     <div style="display:flex; align-items:center; gap:12px; margin-bottom:16px;">
