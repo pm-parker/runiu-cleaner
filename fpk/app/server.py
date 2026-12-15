@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any, Optional
 from urllib.parse import quote, urlparse
 
-APP_VERSION = "1.1.4"
+APP_VERSION = "1.1.5"
 APP_MODE = "full"
 
 SOCKET_PATH = os.environ.get("CLEANER_SOCKET", "/tmp/runiu-cleaner.sock")

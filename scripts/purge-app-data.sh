@@ -52,10 +52,21 @@ else:
 i, o, e = c.exec_command("sudo -S -p '' bash -s", timeout=120)
 i.write(pwd + "\n" + r"""
 APP="__APP__"
+echo "-- host: $(hostname)  target: $APP"
+# An install that app-center no longer registers (user-installed fpk whose
+# metadata was already purged) leaves the server running with no uninstall
+# path. Kill it first or userdel fails with "currently used by process" and
+# the next install inherits a half-dead state.
+pkill -f "/@appcenter/$APP/" 2>/dev/null && { echo "   killed orphaned $APP processes"; sleep 1; } || true
+rm -f /var/apps/$APP/target/*.sock /tmp/$APP*.sock 2>/dev/null || true
 echo "-- removing @app* data dirs for $APP"
 for d in /vol*/@appconf /vol*/@appdata /vol*/@apphome /vol*/@appmeta /vol*/@apptemp /vol*/@appcenter; do
   p="$d/$APP"; [ -e "$p" ] && { rm -rf "$p" && echo "   removed $p"; }
 done
+# /var/apps/<app> is usually symlinks into @appcenter; remove the stub too so a
+# stale manifest cannot masquerade as an install.
+rm -rf /var/apps/$APP 2>/dev/null || true
+rm -f /usr/trim/etc/nginx/conf.d/*$APP* 2>/dev/null || true
 echo "-- removing package user/group (fnOS keeps them; a fresh install re-creates them)"
 getent passwd "$APP" >/dev/null && userdel "$APP" 2>&1 | sed 's/^/   /' || echo "   user $APP already gone"
 getent group "$APP" >/dev/null && groupdel "$APP" 2>&1 | sed 's/^/   /' || true
