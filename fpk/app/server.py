@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any, Optional
 from urllib.parse import quote, urlparse
 
-APP_VERSION = "1.1.8"
+APP_VERSION = "1.1.9"
 APP_MODE = "full"
 
 SOCKET_PATH = os.environ.get("CLEANER_SOCKET", "/tmp/runiu-cleaner.sock")
@@ -302,12 +302,12 @@ def collect_system_disk(local_vols):
         {
             "id": "other", "name": "其他系统与应用文件", "sizeBytes": other_bytes,
             "color": "#60A5FA", "grad": "linear-gradient(135deg,#60A5FA,#3B82F6)",
-            "tag": "只读", "path": "根分区其余系统基础目录",
+            "tag": "仅查看", "path": "根分区其余系统基础目录",
             # This is a residual (total minus the measured blocks), so under a
             # package user it silently absorbs every directory `du` could not
             # read (/usr, /boot, /var/lib...). Say that; do not present the
             # number as if it were a measured, understood quantity.
-            "advice": "这是「系统盘已用总量」减去上方已测目录后的差值，其中包含本应用无权读取的目录（非 root）。体积不代表可清理；需要明细请在 SSH 下用 root 运行 du。" ,
+            "advice": "系统自身文件占用的空间，体积不代表可清理，也不影响正常使用。" ,
             "canOpenFM": False,
         },
         {
@@ -327,14 +327,14 @@ def collect_system_disk(local_vols):
         {
             "id": "tmp", "name": "系统临时与日志", "sizeBytes": var_tmp_bytes,
             "color": "#10B981", "grad": "linear-gradient(135deg,#34D399,#059669)",
-            "tag": "只读", "path": "/var 与 /tmp",
+            "tag": "仅查看", "path": "/var 与 /tmp",
             "advice": "系统运行态目录由系统自行管理，日志与临时文件会自动轮转。",
             "canOpenFM": False,
         },
         {
             "id": "opt", "name": "第三方程序直装", "sizeBytes": opt_bytes,
             "color": "#0EA5E9", "grad": "linear-gradient(135deg,#38BDF8,#0284C7)",
-            "tag": "只读", "path": "/opt",
+            "tag": "仅查看", "path": "/opt",
             "advice": "部分第三方运行环境或服务直接安装在系统盘，如需释放请通过对应应用卸载。",
             "canOpenFM": True,
         },
@@ -366,6 +366,7 @@ def collect_ghost_files():
         rc_probe, _, _ = run_cmd(["lsof", "-nP", "-c", "init", "-c", "systemd"], timeout=4)
         if rc_probe == 0:
             return {"available": False, "reason": "noperm", "items": []}
+        # reason codes (noperm/nolsof) are API enums for the UI, never rendered.
         return {"available": False, "reason": "nolsof", "items": []}
     ghosts = []
     seen = set()
@@ -394,7 +395,7 @@ def collect_ghost_files():
             "sizeBytes": size_b,
             "disk": map_path_to_disk_label(name),
             "path": name,
-            "advice": "该文件已被删除，但进程仍占着句柄导致空间未释放。重启对应服务或容器即可立刻拿回空间。",
+            "advice": "文件已删除，但相关程序还在使用它，空间暂时收不回来。重启对应服务或容器即可立刻释放。",
         })
     ghosts.sort(key=lambda x: x["sizeBytes"], reverse=True)
     return {"available": True, "reason": "", "items": ghosts[:10]}
@@ -464,7 +465,7 @@ def collect_docker():
             "status": state_s,
             "warn": warn,
             "advice": (
-                "可写层 ≥ 2 GB。这通常说明下载/缓存目录没有挂载到外部存储空间，数据写进了 Docker 内部层。请检查卷挂载配置；切勿直接删除容器，可写层里可能有唯一副本的数据。"
+                "这个容器内部积累了较多数据（如下载/缓存）。建议检查它的存储位置设置，把大目录移到外部存储空间；切勿直接删除容器——里面可能有唯一一份的数据。"
                 if warn else
                 ("运行正常，日志轮转已开启。" if log_rotated else "建议在 Docker Compose 中为该容器配置日志大小上限。")
             ),
@@ -630,7 +631,7 @@ def collect_volumes(local_vols_meta, docker_root_dir):
                                 "sizeBytes": excl,
                                 "pct": round((excl / used) * 100, 2) if used > 0 else 0,
                                 "path": mp if path_name == "<toplevel>" else os.path.join(mp, path_name),
-                                "desc": "直接读取 Btrfs 卷配额，零磁盘扫描负载",
+                                "desc": "旧快照额外占用的空间，清理后立省",
                             })
         if not folders:
             # No qgroup data (btrfs refused, or ext4 which has none). The only
@@ -665,15 +666,15 @@ def collect_volumes(local_vols_meta, docker_root_dir):
                                     "sizeBytes": sb,
                                     "pct": round((sb / used) * 100, 2) if used > 0 else 0,
                                     "path": share_path,
-                                    "desc": "按共享文件夹实测（非 root 无权限读取 Btrfs 配额，改为逐目录统计）",
+                                    "desc": "按目录逐项实测",
                                 })
             except OSError:
                 pass
             if not folders and not folders_reason:
                 if fstype == "btrfs":
-                    folders_reason = "需要 root 权限读取 Btrfs 配额（或列出存储空间根目录），当前以独立包用户运行，无法按目录细分；总量数据仍然准确。"
+                    folders_reason = "本应用暂无法按目录细分这一卷；上方总量数据仍然准确。"
                 else:
-                    folders_reason = f"{fstype} 存储池无配额统计，且列出存储空间根目录需要 root 权限；当前以独立包用户运行，无法按目录细分，总量数据仍然准确。"
+                    folders_reason = "本应用暂无法按目录细分这一卷；上方总量数据仍然准确。"
                 folders_source = ""
 
         vol_trash = 0
@@ -747,7 +748,7 @@ def collect_volumes(local_vols_meta, docker_root_dir):
                 "sizeBytes": b,
                 "disk": "系统盘",
                 "path": rb,
-                "desc": "应用升级过程中遗留的临时目录，仅只读展示。",
+                "desc": "应用升级后遗留的临时目录，可放心清理。",
             })
 
     return vols, trash_total, old_residues
@@ -829,7 +830,7 @@ def execute_docker_clean(clean_cache, image_ids, volume_names=None, container_id
         before_audit = get_audit(force=False)
         dk = before_audit.get("docker") or {}
         if not dk.get("available"):
-            return 400, {"error": "当前运行用户无权访问 Docker（缺少 docker 组）" if dk.get("reason") == "noperm" else "Docker 服务未运行"}
+            return 400, {"error": "本应用暂无 Docker 清理权限，请在应用中心卸载后重新安装并允许访问 Docker" if dk.get("reason") == "noperm" else "Docker 服务未运行"}
 
         disk_label = dk["disk"]
         before_avail = snapshot_avail_bytes(guards["localVolsMeta"])

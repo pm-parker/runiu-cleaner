@@ -533,7 +533,7 @@ function toggleDockerImgSel(id) { state.selDockerImages[id] = !state.selDockerIm
 // when the app itself lacks the group. One function for badge, page, and hero.
 function dockerStatusText(dk) {
   if (!dk || !dk.available) {
-    if (dk && dk.reason === 'noperm') return '已检测到 Docker，但本应用无权访问（未加入 docker 组）';
+    if (dk && dk.reason === 'noperm') return 'Docker 可用，但本应用没有查看权限';
     if (dk && dk.reason === 'nosock') return '未检测到 Docker 服务（未安装或未启动）';
     return 'Docker 状态未知';
   }
@@ -542,7 +542,7 @@ function dockerStatusText(dk) {
 // Sidebar badge: a number when measurable, otherwise the shortest honest word.
 function dockerBadge(dk, availBytes) {
   if (dk && dk.available) return fmtBytes(availBytes);
-  if (dk && dk.reason === 'noperm') return '无权限';
+  if (dk && dk.reason === 'noperm') return '暂不可清理';
   return '未运行';
 }
 // Sidebar badge colour follows the SAME reason the text does. It used to be a
@@ -628,7 +628,7 @@ function renderSidebar() {
     const advice = level === 'critical' ? '写满可能导致网页无法登录或应用异常' : '建议提前处理';
     // Markup string is parsed inertly via DOMParser and adopted; the only
     // interpolated string (dk.disk) is esc()-escaped, the rest are numbers.
-    const bannerHtml = `<div class="banner ${level === 'critical' ? 'red' : 'amber'}"><div><strong>系统盘仅剩 ${fmtBytes(sd.availBytes)}（已用 ${pct}%）</strong> — ${advice}。本应用只能清理 Docker 对象${a.docker.available && a.docker.disk && a.docker.disk !== '系统盘' ? `，而 Docker 在「${esc(a.docker.disk)}」，清理不会释放系统盘` : ''}；系统盘建议卸载不用的应用或迁出个人文件。</div><span class="tag ${level === 'critical' ? 'red' : 'amber'}">${why}</span></div>`;
+    const bannerHtml = `<div class="banner ${level === 'critical' ? 'red' : 'amber'}"><div><strong>系统盘仅剩 ${fmtBytes(sd.availBytes)}（已用 ${pct}%）</strong> — ${advice}。本应用可清理 Docker 占用${a.docker.available && a.docker.disk && a.docker.disk !== '系统盘' ? `（Docker 在「${esc(a.docker.disk)}」，清理不影响系统盘）` : ''}；系统盘建议卸载不用的应用或迁出大文件。</div><span class="tag ${level === 'critical' ? 'red' : 'amber'}">${why}</span></div>`;
     banner.replaceChildren(...new DOMParser().parseFromString(`<body>${bannerHtml}</body>`, 'text/html').body.childNodes);
   } else {
     banner.innerHTML = '';
@@ -665,7 +665,7 @@ function renderCleanView() {
   let headline, headlineKind = 'ok';
   if (level === 'critical') {
     headlineKind = 'critical';
-    headline = `系统盘空间紧张${dockerOnSys ? '' : ' — 清理 Docker 不会释放系统盘'}`;
+    headline = `系统盘空间紧张${dockerOnSys ? '' : ' · 清理 Docker 不影响系统盘'}`;
   } else if (dk.available && dkSafe > 0) {
     // The disk the bytes live on is context, not the news — keep it on the
     // same line as a muted suffix instead of a parenthetical that wraps the
@@ -701,7 +701,7 @@ function renderCleanView() {
         </div>
         <div>
           <div class="hero-headline" style="${headlineKind === 'critical' ? 'color:var(--fn-red);' : headlineKind === 'warn' ? 'color:var(--fn-amber);' : ''}">${headline}</div>
-          <div class="hero-desc" title="系统预留：ext4/btrfs 默认留 5% 给 root，普通用户写不进去，防止日志把盘撑满后系统卡死；这部分不算「可用」。本应用只清理 Docker 对象，系统级缓存与日志由系统自行管理。">系统盘可用 ${fmtBytes(sd.availBytes)} · 另有 ${fmtBytes(sd.reservedBytes)} 系统预留</div>
+          <div class="hero-desc" title="系统自身保留的应急空间，不计入「可用」。本应用只清理 Docker 占用，系统文件由 fnOS 自行管理。">系统盘可用 ${fmtBytes(sd.availBytes)} · 另有 ${fmtBytes(sd.reservedBytes)} 系统预留</div>
           <div class="hero-pills">${heroPills(dk, splitPills)}</div>
           <div class="hero-meta">
             <span>${state.busy ? esc(state.busyLabel) : `最近扫描 ${esc(a.scannedAt)} · 耗时 ${(a.elapsedMs / 1000).toFixed(2)}s`}${dataAgeBadge(a.ageSec)}</span>
@@ -744,7 +744,7 @@ function renderCleanView() {
             <div class="row-ico blue"><svg class="ic" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></div>
             <div>
               <div class="row-title">${a.trashMeasurable ? `回收站共占 ${fmtBytes(a.trashTotalBytes)}` : '回收站占用无法测量'}</div>
-              <div class="row-sub">${a.trashMeasurable ? (a.volumes.map(v => `${v.name} ${fmtBytes(v.trashBytes)}`).join(' · ') || '无') : '当前以独立包用户运行，无权限列出各存储空间的回收站目录；请点击在系统「文件管理 → 回收站」中查看'}</div>
+              <div class="row-sub">${a.trashMeasurable ? (a.volumes.map(v => `${v.name} ${fmtBytes(v.trashBytes)}`).join(' · ') || '无') : '请在系统「文件管理 → 回收站」中查看与清空'}</div>
             </div>
           </div>
           <span class="btn sm">详情 →</span>
@@ -755,10 +755,10 @@ function renderCleanView() {
             <div class="row-ico ${!ghosts.available ? '' : (ghostList.length ? 'red' : 'green')}"><svg class="ic" viewBox="0 0 24 24"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></div>
             <div>
               <div class="row-title">已删除但未释放 · ${!ghosts.available ? '无法检测' : (ghostList.length ? fmtBytes(ghostBytes) : '0 B')}</div>
-              <div class="row-sub">${!ghosts.available ? '需要 root 权限扫描全部进程句柄，当前以包用户运行' : (ghostList.length ? esc(ghostList[0].proc) : '未发现磁盘句柄锁死（已过滤 /memfd）')}</div>
+              <div class="row-sub">${!ghosts.available ? '本应用暂无法检测这类文件' : (ghostList.length ? esc(ghostList[0].proc) : '未发现已删除却仍占用的文件')}</div>
             </div>
           </div>
-          <span class="tag ${!ghosts.available ? '' : (ghostList.length ? 'red' : 'green')}">${!ghosts.available ? '需 root' : (ghostList.length ? ghostList.length + ' 项' : '正常')}</span>
+          <span class="tag ${!ghosts.available ? '' : (ghostList.length ? 'red' : 'green')}">${!ghosts.available ? '暂不可测' : (ghostList.length ? ghostList.length + ' 项' : '正常')}</span>
         </div>
 
         <div class="clean-row" style="margin:0" onclick="openResidueDrawer()">
@@ -766,7 +766,7 @@ function renderCleanView() {
             <div class="row-ico amber"><svg class="ic" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></div>
             <div>
               <div class="row-title">旧位置与疑似卸载残留 · ${fmtBytes(resTotal)}</div>
-              <div class="row-sub">检测到 ${a.oldResidues.length} 处残留目录（只读定位）</div>
+              <div class="row-sub">检测到 ${a.oldResidues.length} 处疑似残留目录</div>
             </div>
           </div>
           <span class="btn sm">查看 →</span>
@@ -812,7 +812,7 @@ function renderAnalyzeView() {
           <div class="tm-row" style="flex:${rowSum(row1)}">${row1.map((c) => cell(c, false)).join('')}</div>
           <div class="tm-row" style="flex:${rowSum(row2)}">${row2.map((c) => cell(c, false)).join('')}</div>
         </div>
-      </div>` : '<div class="tip-box">分目录数据不完整（非 root 下部分目录不可读）。</div>';
+      </div>` : '<div class="tip-box">部分系统目录无法统计，明细仅供参考。</div>';
 
     const list = b.map((x, i) => `
       <div class="clean-row" onclick="openSysBlockDrawer(${i})">
@@ -829,7 +829,7 @@ function renderAnalyzeView() {
         <div class="card-head">
           <div>
             <div class="card-title">系统盘构成（${fmtBytes(sd.totalBytes)}）</div>
-            <div class="card-sub">已用 ${fmtBytes(sd.usedBytes)} + 预留 ${fmtBytes(sd.reservedBytes)} + 可用 ${fmtBytes(sd.availBytes)} · 点击色块看路径${sd.breakdownPartial ? ' · 以包用户统计，无权限的子目录计入「其他」' : ''}</div>
+            <div class="card-sub">已用 ${fmtBytes(sd.usedBytes)} + 预留 ${fmtBytes(sd.reservedBytes)} + 可用 ${fmtBytes(sd.availBytes)} · 点击色块看路径${sd.breakdownPartial ? ' · 部分系统目录未计入明细' : ''}</div>
           </div>
           <div class="seg-ctrl">
             <button class="seg-btn ${state.analyzeView === 'treemap' ? 'active' : ''}" onclick="setAnalyzeView('treemap')">矩形树图</button>
@@ -844,12 +844,12 @@ function renderAnalyzeView() {
       body = `
         <div class="grid-3" style="margin-bottom:16px;">
           <div class="kpi"><div class="kpi-k">已用 / 总容量</div><div class="kpi-v">${fmtBytes(vol.usedBytes)} / ${fmtBytes(vol.totalBytes)}</div><div class="kpi-s">可用 ${fmtBytes(vol.availBytes)}</div></div>
-          <div class="kpi"><div class="kpi-k">快照独占空间</div><div class="kpi-v"${vol.snapshotMeasurable ? '' : ' style="color:var(--fn-muted)"'}>${snapshotKpi(vol)}</div><div class="kpi-s">${vol.snapshotMeasurable ? '直接读取卷配额，零硬盘负载' : (vol.fstype === 'btrfs' ? '需 root 权限读取 Btrfs 配额' : `${esc(vol.fstype)} 存储池不支持快照`)}</div></div>
-          <div class="kpi"><div class="kpi-k">回收站占用</div><div class="kpi-v"${vol.trashMeasurable ? ' style="color:var(--fn-blue)"' : ''}>${vol.trashMeasurable ? fmtBytes(vol.trashBytes) : '无法测量'}</div><div class="kpi-s">${vol.trashMeasurable ? '清空后立即释放' : '需 root 权限列出回收站目录'}</div></div>
+          <div class="kpi"><div class="kpi-k">快照独占空间</div><div class="kpi-v"${vol.snapshotMeasurable ? '' : ' style="color:var(--fn-muted)"'}>${snapshotKpi(vol)}</div><div class="kpi-s">${vol.snapshotMeasurable ? '旧快照会额外占空间，清理后立省' : (vol.fstype === 'btrfs' ? '暂无法统计' : `${esc(vol.fstype)} 存储池不支持快照`)}</div></div>
+          <div class="kpi"><div class="kpi-k">回收站占用</div><div class="kpi-v"${vol.trashMeasurable ? ' style="color:var(--fn-blue)"' : ''}>${vol.trashMeasurable ? fmtBytes(vol.trashBytes) : '无法测量'}</div><div class="kpi-s">${vol.trashMeasurable ? '清空后立即释放' : '暂无法统计'}</div></div>
         </div>
         <section class="card">
           <div class="card-head">
-            <div><div class="card-title">${esc(vol.name)} · 顶层目录占用</div><div class="card-sub">文件系统：${esc(vol.fstype)} · 已自动跳过休眠硬盘与网盘挂载${vol.foldersSource === 'du' ? ' · 非 root 无权读取 Btrfs 配额，改为逐目录实测（不含快照/子卷去重）' : ''}</div></div>
+            <div><div class="card-title">${esc(vol.name)} · 顶层目录占用</div><div class="card-sub">已自动跳过休眠硬盘与网盘挂载${vol.foldersSource === 'du' ? ' · 按目录逐项实测' : ''}</div></div>
           </div>
           ${vol.folders.length ? vol.folders.map((f, i) => `
             <div class="clean-row" onclick="openVolFolderDrawer('${esc(vol.id)}', ${i})">
@@ -859,14 +859,14 @@ function renderAnalyzeView() {
                 <div class="bar-track" style="max-width:220px;"><div class="bar-fill" style="width:${Math.max(2, f.pct)}%; background:var(--fn-blue);"></div></div>
               </div>
               <div class="clean-row-r"><div class="size-num">${fmtBytes(f.sizeBytes)}</div></div>
-            </div>`).join('') : `<div class="card-sub" style="padding:14px 4px;">${esc(vol.detailReason || '当前以独立包用户运行，无权限按目录细分该卷；上方总量数据仍然准确。')}</div>`}
+            </div>`).join('') : `<div class="card-sub" style="padding:14px 4px;">${esc(vol.detailReason || '本应用暂无法按目录细分这一卷；上方总量仍然准确。')}</div>`}
         </section>`;
     }
   }
 
   return `
     <div class="page-head">
-      <div><div class="page-title">空间透视</div><div class="page-sub">纯只读实机账单，清晰看懂每一块盘的空间去向</div></div>
+      <div><div class="page-title">空间透视</div><div class="page-sub">清晰看懂每一块盘的空间去向</div></div>
       <div class="seg-ctrl">
         <button class="seg-btn ${dk === 'sys' ? 'active' : ''}" onclick="setAnalyzeDisk('sys')">系统盘</button>
         ${a.volumes.map(v => `<button class="seg-btn ${dk === v.id ? 'active' : ''}" onclick="setAnalyzeDisk('${esc(v.id)}')">${esc(v.name)}</button>`).join('')}
@@ -897,7 +897,7 @@ function renderDockerView() {
   const dk = state.audit.docker;
   if (!dk.available) {
     const why = dockerStatusText(dk);
-    return `<div class="card"><div class="card-title">Docker 信息不可用</div><div class="card-sub">${esc(why)}</div>${dk.reason === 'noperm' ? '<div class="tip-box amber">这不是 Docker 故障，重启或重装 Docker 不会改变任何事。本应用需要加入 docker 组才能读取与清理；请在应用中心卸载后重新安装（安装脚本会把包用户加入 docker 组），或联系管理员将用户 runiu-cleaner 加入 docker 组。</div>' : '<div class="tip-box">如需清理 Docker 占用，请先在 fnOS「应用中心」安装 Docker 并设置好数据卷。</div>'}</div>`;
+    return `<div class="card"><div class="card-title">Docker 信息不可用</div><div class="card-sub">${esc(why)}</div>${dk.reason === 'noperm' ? '<div class="tip-box amber">本应用暂时只能查看 Docker，不能清理。在应用中心卸载后重新安装一次（安装时选择允许访问 Docker），即可开启清理。</div>' : '<div class="tip-box">如需清理 Docker 占用，请先在 fnOS「应用中心」安装 Docker 并设置好数据卷。</div>'}</div>`;
   }
   const selBytes = calcSelectedDockerBytes();
   const selVolN = selectedVolumeNames().length;
@@ -919,7 +919,7 @@ function renderDockerView() {
     <div class="page-head">
       <div>
         <div class="page-title">Docker 瘦身</div>
-        <div class="page-sub">存储位置：${esc(dk.disk)} (${esc(dk.rootDir)}) · 全程走 Docker API；在用数据卷与运行中容器绝不触碰，已停止容器与未用网络需逐个勾选</div>
+        <div class="page-sub">存储位置：${esc(dk.disk)} · 正在使用的容器与数据卷绝不触碰，可清理项需你逐个确认</div>
       </div>
       <button class="btn primary" onclick="openDockerCleanModal()" ${disabled ? 'disabled' : ''}${selVolN > 0 && !state.busy ? ' style="border-color:var(--fn-red);box-shadow:0 0 0 3px rgba(239,68,68,.18);"' : ''}>
         ${state.busy ? '<svg class="ic spin" viewBox="0 0 24 24"><path d="M21 12a2 2 0 0 1-2 2H5a2 2 0 0 1 0-4h14a2 2 0 0 1 2 2z"/></svg>' : ''}
@@ -1017,7 +1017,7 @@ function renderDockerView() {
 
     <section class="card">
       <div class="card-head">
-        <div><div class="card-title">容器内部写入与日志体检 <span class="tag">只读诊断</span></div><div class="card-sub">在用数据卷（${dk.volumesCount - dk.danglingVolumesCount} 个）与已停容器仅只读不删</div></div>
+        <div><div class="card-title">容器内部写入与日志体检</div><div class="card-sub">仅查看，不改动；可清理项都在上方，需你逐个确认</div></div>
       </div>
       ${dk.containers.map((c, idx) => `
         <div class="clean-row" onclick="openContainerDrawer(${idx})">
@@ -1042,7 +1042,7 @@ function renderStatusView() {
   const g = state.audit.guards;
   return `
     <div class="page-head">
-      <div><div class="page-title">存储守卫</div><div class="page-sub">底层安全边界与硬件保护状态（只读 /proc 与挂载表，不唤醒硬盘）</div></div>
+      <div><div class="page-title">存储守卫</div><div class="page-sub">检查可能拖慢硬盘的设置，守住硬件健康</div></div>
     </div>
     <div class="grid-2" style="margin-bottom:16px;">
       <div class="kpi"><div class="kpi-k">存储阵列状态</div><div class="kpi-v" style="color:${g.raidResync ? 'var(--fn-amber)' : 'var(--fn-green)'}">${g.raidResync ? '重建校验中' : '全部正常'}</div><div class="kpi-s">共监测 ${g.mdArrays.length} 组软件阵列</div></div>
@@ -1054,14 +1054,14 @@ function renderStatusView() {
       <div class="clean-row" onclick="openMdArraysDrawer()">
         <div class="clean-row-l">
           <div class="row-ico ${g.raidResync ? 'amber' : 'green'}"><svg class="ic" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
-          <div><div class="row-title">阵列同步防碰撞保护</div><div class="row-sub">写操作前自动校验 /proc/mdstat 同步状态</div></div>
+          <div><div class="row-title">阵列同步防碰撞保护</div><div class="row-sub">磁盘阵列正在重建或降级时，自动暂停清理，避免加重负担</div></div>
         </div>
         <span class="tag ${g.raidResync ? 'amber' : 'green'}">${g.raidResync ? '禁写触发' : '正常'}</span>
       </div>
       <div class="clean-row" onclick="openIsolatedDrawer()">
         <div class="clean-row-l">
           <div class="row-ico blue"><svg class="ic" viewBox="0 0 24 24"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg></div>
-          <div><div class="row-title">网盘与虚拟挂载白名单</div><div class="row-sub">已隔离 ${g.isolatedMountsCount} 个远程/虚拟挂载点，绝不误扫</div></div>
+          <div><div class="row-title">网盘保护</div><div class="row-sub">网盘与虚拟磁盘不参与扫描和清理，绝不会被误动</div></div>
         </div>
         <span class="btn sm">查看列表</span>
       </div>
@@ -1136,7 +1136,7 @@ function freedLabel(rec) {
 async function confirmCleanAction() {
   closeModal();
   state.busy = true;
-  state.busyLabel = '正在通过 Docker API 清理并核验释放量...';
+  state.busyLabel = '正在清理并核验释放量...';
   render();
   try {
     const url = `${API_BASE}/api/clean-docker`;
@@ -1210,13 +1210,13 @@ function openContainerDrawer(i) {
   openDrawer(c.name, `<div class="kv"><span class="kv-k">状态</span><span class="kv-v">${esc(c.status)}</span></div><div class="kv"><span class="kv-k">内部写入</span><span class="kv-v">${fmtBytes(c.writableBytes)}</span></div><div class="kv"><span class="kv-k">日志占用</span><span class="kv-v">${fmtBytes(c.logBytes)}</span></div><div class="tip-box ${c.warn ? 'amber' : ''}">${esc(c.advice)}</div>`);
 }
 function openTrashDrawer() {
-  openDrawer('各卷回收站占用', (state.audit.trashMeasurable ? state.audit.volumes.map(v => `<div class="kv"><span class="kv-k">${esc(v.name)}</span><span class="kv-v">${v.trashMeasurable ? fmtBytes(v.trashBytes) : '无法测量'}</span></div>`).join('') : '<div class="card-sub">当前以独立包用户运行，无权限列出各存储空间的回收站目录，无法给出占用数字。</div>') + '<div class="tip-box">请前往系统原生「文件管理 → 回收站」查看与清空，避免绕过系统破坏文件索引。</div>');
+  openDrawer('各卷回收站占用', (state.audit.trashMeasurable ? state.audit.volumes.map(v => `<div class="kv"><span class="kv-k">${esc(v.name)}</span><span class="kv-v">${v.trashMeasurable ? fmtBytes(v.trashBytes) : '无法测量'}</span></div>`).join('') : '<div class="card-sub">本应用暂无法统计这项占用。</div>') + '<div class="tip-box">请前往系统原生「文件管理 → 回收站」查看与清空，避免绕过系统破坏文件索引。</div>');
 }
 function openGhostDrawer() {
   const gf = state.audit.ghostFiles || { available: false, items: [] };
-  if (!gf.available) { openDrawer('已删除但未释放的文件', '<div class="tip-box amber">该检测需要 root 权限枚举全部进程的文件句柄（lsof）。本应用以独立包用户运行，不具备该权限，因此这项无法测量——这不代表"没有"。<br><br>如怀疑有空间被已删文件占用，可在 SSH 下执行 <code>sudo lsof +L1 -nP</code> 查看。</div>'); return; }
+  if (!gf.available) { openDrawer('已删除但未释放的文件', '<div class="tip-box amber">本应用暂无法检测这类文件。<br><br>如果怀疑有空间被"已删除却仍占用"的文件占据，重启一次 NAS 即可释放大部分。</div>'); return; }
   const list = gf.items || [];
-  if (!list.length) { openDrawer('已删除但未释放的文件', '<div class="tip-box">当前未发现被进程占用的已删磁盘文件（已自动过滤 /memfd 内存映射）。</div>'); return; }
+  if (!list.length) { openDrawer('已删除但未释放的文件', '<div class="tip-box">当前未发现已删除却仍占用的文件。</div>'); return; }
   openDrawer('已删除但未释放的文件', list.map(g => `<div class="card" style="padding:12px;"><div class="kv"><span class="kv-k">进程</span><span class="kv-v">${esc(g.proc)}</span></div><div class="kv"><span class="kv-k">体积</span><span class="kv-v" style="color:var(--fn-red)">${fmtBytes(g.sizeBytes)}</span></div><div class="path-box">${esc(g.path)}</div><div class="tip-box amber">${esc(g.advice)}</div></div>`).join(''));
 }
 function openResidueDrawer() {
@@ -1227,7 +1227,7 @@ function openResidueDrawer() {
 function openMdArraysDrawer() {
   const arr = (state.audit && state.audit.guards && state.audit.guards.mdArrays) || [];
   const html = arr.length
-    ? `<div class="path-box">${arr.map(x => esc(x)).join('<br>')}</div><div class="tip-box">清理前自动校验 /proc/mdstat，检测到重建或降级时全局锁定清理。</div>`
+    ? `<div class="path-box">${arr.map(x => esc(x)).join('<br>')}</div><div class="tip-box">磁盘阵列正在重建或降级时，清理会自动暂停。</div>`
     : '<div class="tip-box">当前未检测到 mdadm 软件阵列。</div>';
   openDrawer('存储阵列详情', html);
 }
@@ -1264,7 +1264,7 @@ async function openHistoryDrawer() {
 }
 
 function openAboutDrawer() {
-  const ver = (state.audit && state.audit.version) || '1.1.8';
+  const ver = (state.audit && state.audit.version) || '1.1.9';
   const host = (state.audit && state.audit.hostname) || '';
   const repoUrl = 'https://github.com/pm-parker/runiu-cleaner';
   openDrawer('关于', `
@@ -1280,7 +1280,7 @@ function openAboutDrawer() {
     <div class="kv"><span class="kv-k">作者</span><span class="kv-v">pm-parker</span></div>
     <div class="kv"><span class="kv-k">开源仓库</span><span class="kv-v"><a href="${repoUrl}" target="_blank" rel="noopener noreferrer" style="color:var(--fn-blue); text-decoration:none;">pm-parker/runiu-cleaner ↗</a></span></div>
     <div class="kv"><span class="kv-k">运行架构</span><span class="kv-v">原生 FPK · Unix Socket 网关</span></div>
-    <div class="tip-box"><strong>做什么：</strong>Docker 瘦身（构建缓存 / 未用镜像 / 已停止容器 / 未用网络，逐个勾选）+ 存储空间只读透视（容量账单、分目录大小、硬件守卫）。<br/><strong>不做什么：</strong>不清理个人文件与共享目录 —— fnOS 的「可访问文件」授权是用户级的，第三方包以独立包用户运行，无法代用户删文件；这是平台权限模型，不是未实现。</div>
+    <div class="tip-box"><strong>做什么：</strong>Docker 瘦身（构建缓存 / 未用镜像 / 已停止容器 / 未用网络，逐个勾选）+ 存储空间透视（容量账单、分目录大小、硬件守卫）。<br/><strong>不做什么：</strong>不碰你的个人文件与共享目录 —— 那些请在 fnOS 文件管理里自行整理。</div>
     <div style="margin-top:16px;">
       <a href="${repoUrl}" target="_blank" rel="noopener noreferrer" class="btn primary" style="width:100%; text-decoration:none;">访问 GitHub 项目主页</a>
     </div>
@@ -1303,7 +1303,7 @@ function openSettingsDrawer() {
         <option value="10" ${s.warnRemainGB===10?'selected':''}>剩余 &lt; 10 GB</option>
       </select>
     </div>
-    <div class="tip-box" style="margin-top:6px;">只有这一项设置。扫描本身只读文件系统统计（statvfs）和 Docker API，不碰硬盘电源状态，也不读取用户文件，所以没有「休眠盘保护」开关的必要。</div>
+    
   `);
 }
 

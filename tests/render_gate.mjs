@@ -159,15 +159,15 @@ try {
   check(errs.length === 0, "blind audit: no runtime error", errs.join("\n      "));
   check(!/回收站共占 0 B/.test(text), "blind audit: trash is NOT reported as \"共占 0 B\"");
   check(/回收站占用无法测量/.test(text), "blind audit: trash says 无法测量");
-  check(/无权限|未加入 docker 组/.test(text) && !/无待清理的系统安全项/.test(text),
-    "blind audit: docker noperm is explained and the green \"无待清理\" pill is gone",
+  check(/没有查看权限|暂无 Docker 清理权限|暂不可清理/.test(text) && !/无待清理的系统安全项/.test(text),
+    "blind audit: docker noperm is explained honestly and the green \"无待清理\" pill is gone",
     `rendered: "${text.slice(0, 240)}"`);
   check(!/未检测到运行中的 Docker 服务/.test(text), "blind audit: no \"未检测到运行中的 Docker 服务\" (sends users to restart Docker for nothing)");
   // volume KPI + docker view under the blind payload
   const volKpi = blind.renderAnalyzeView ? withVolTab(blind, blind.renderAnalyzeView) : "";
   const dkView = blind.renderDockerView ? String(blind.renderDockerView()) : "";
   check(/不适用|无法测量/.test(volKpi) && !/不足 1 MB/.test(volKpi), "ext4 volume: snapshot KPI says 不适用/无法测量, never 不足 1 MB");
-  check(/无权访问|未加入 docker 组/.test(dkView), "docker view (noperm): explains it is the app's group, not Docker");
+  check(/没有查看权限|只能查看|不能清理/.test(dkView), "docker view (noperm): honest outcome wording, no group mechanics");
 } catch (e) {
   check(false, "blind audit render runs", `${e.name}: ${e.message}`);
 }
@@ -242,7 +242,7 @@ const heroCase = async (label, sd, dk, expect, forbid = [], hlForbid = null) => 
 };
 await heroCase("R5 docker on data disk, sys critical",
   mkSys(60, 1.5), mkDocker("存储空间 2", 20 * GB),
-  [/系统盘空间紧张/, /清理 Docker 不会释放系统盘/], [], /可释放约/);
+  [/系统盘空间紧张/, /清理 Docker 不影响系统盘/], [], /可释放约/);
 await heroCase("R5 docker on data disk, sys ok",
   mkSys(60, 25), mkDocker("存储空间 2", 20 * GB),
   [/Docker 可释放约 20\.0 GB/, /在存储空间 2/], [/系统盘空间紧张|系统盘空间偏低/]);
@@ -453,6 +453,40 @@ await heroCase("R5 docker on sys disk, sys warn",
   check(!/\.focus\(\)/.test(htmlNoComments), "shake: no bare .focus() in live code (must be focus({preventScroll:true}))");
   check(/focus\(\{ preventScroll: true \}\)/.test(html), "shake: drawer/modal focus uses preventScroll");
   check(/overflow-x: hidden/.test(html), "shake: body clamps horizontal overflow", "iframe pan guard");
+}
+
+// ============ 14. 用户语言门禁（无开发者黑话） ============
+// 用户 m02864：设置抽屉里出现「statvfs / Docker API / 硬盘电源状态」这类开发语言。
+// 用户可见文案只许说「结果/动作」，不许说「实现机制」。机制词白名单只允许出现在
+// 注释与代码标识符里，因此断言都跑在去注释后的文本上。
+{
+  console.log("\n-- 14. dev-jargon ban (user-facing wording) --");
+  const stripped = html.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+  // Drop <script> bodies first: their code (=> arrows, API_BASE…) is not user-
+  // visible, and >…< would otherwise swallow whole JS chunks as "tag text".
+  // What remains is markup; visible text = inner text + title/aria + the
+  // template-literal fragments server data flows into (row-sub etc.).
+  const markup = stripped.replace(/<script[\s\S]*?<\/script>/g, "");
+  const scriptStrs = [...stripped.matchAll(/<script[\s\S]*?<\/script>/g)].map((m) => m[0]).join("\n");
+  const visible = [
+    ...markup.match(/>[^<>]{4,}</g) || [],               // element inner text
+    ...markup.match(/title="[^"]+"/g) || [],              // tooltips
+    ...markup.match(/aria-label="[^"]+"/g) || [],
+    ...markup.match(/(?:row-sub|card-sub|kpi-s|page-sub|tip-box|hero-desc|headline|advice)[^;`\n]{0,400}/g) || [],
+    ...scriptStrs.match(/(?:openDrawer|showToast|busyLabel|row-sub|card-sub|kpi-s|tip-box)\(`[^`]{6,400}`|(?:openDrawer|showToast)\('[^']{6,400}'/g) || [], // runtime-built strings (stop at string end, not at semicolon)
+  ].join("\n");
+  // 机制黑话词表：出现即 FAIL（词形按需扩充）
+  const jargon = [
+    "statfs", "statvfs", "qgroup", "tmpfs", "lsof", "/proc", "mdstat",
+    "docker 组", "docker.sock", "API", "句柄", "memfd", "白名单",
+    "挂载表", "Btrfs 配额", "包用户", "独立包用户", "du ", "/vol", "@app",
+  ];
+  for (const w of jargon) {
+    check(!visible.includes(w), `jargon: "${w}" never shown to users`);
+  }
+  // 关键劝导位必须说人话（结果/动作），抽查固定短语
+  check(/请在系统「文件管理 → 回收站」中查看/.test(stripped), "voice: trash guidance names the user action");
+  check(/卸载后重新安装一次（安装时选择允许访问 Docker）|重新安装并允许访问 Docker/.test(stripped), "voice: docker noperm gives one concrete action");
 }
 
 console.log(failed ? "\nFAIL" : "\nPASS");
