@@ -10,12 +10,26 @@
 # The admin password is read from a 0600 file, never from argv or env, so it
 # never reaches `ps`, shell history or this script.
 #
-#   scripts/deploy-fnos.sh [package.fpk]
+#   FNOS_TARGET=fnos-testbox scripts/deploy-fnos.sh   (default — all testing goes to the test box)
+#   FNOS_TARGET=fnos-heiyu   scripts/deploy-fnos.sh   (prod NAS: needs the password file to exist, see below)
+#
+# Default target is the TEST box on purpose: the prod NAS is a real user's data
+# and must never be the first place a build lands. Prod deploys need the target
+# spelled out AND a one-shot confirm, so a stray Enter cannot ship to it.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PKG="${1:-$ROOT/dist/runiu-cleaner.fpk}"
-PASS_FILE="${FNOS_PASS_FILE:-$HOME/.config/fnos/admin.passwd}"
+export FNOS_TARGET="${FNOS_TARGET:-fnos-testbox}"
+case "$FNOS_TARGET" in
+  fnos-testbox) PASS_FILE="${FNOS_PASS_FILE:-$HOME/.config/fnos/testbox.passwd}" ;;
+  *)            PASS_FILE="${FNOS_PASS_FILE:-$HOME/.config/fnos/admin.passwd}" ;;
+esac
+if [ "$FNOS_TARGET" != fnos-testbox ]; then
+  printf '\n!! PROD NAS (%s): this build will be what the user sees tonight. Type '\''prod'\'' to continue: ' "$FNOS_TARGET" >&2
+  read -r _ans
+  [ "$_ans" = prod ] || { echo "aborted" >&2; exit 1; }
+fi
 
 [ -r "$PKG" ] || { echo "package not found: $PKG (run scripts/build.sh first)" >&2; exit 1; }
 [ -r "$PASS_FILE" ] || { echo "admin password file not found: $PASS_FILE" >&2; exit 1; }
